@@ -789,7 +789,7 @@ static void manual_probe_time(PPUContext& ctx, u8* base) {
                         kz_log("manual saves: no valid checkpoint to preserve");
                     } else if (requested==2 && !probe_disk_read(index,probe_loaded,saved)) {
                         dialog_pick(L"Manual saves",L"Slot missing or unreadable.",{L"Return to game"},L"OK",L"Cancel");
-                    } else if (requested==2 && (saved!=context || (probe_loaded[61] && probe_loaded[61]!=difficulty))) {
+                    } else if (requested==2 && (saved!=context || !probe_difficulty_matches(probe_loaded[61],difficulty))) {
                         kz_log("manual saves: slot needs %.128s difficulty code %u",saved.c_str(),(unsigned)probe_loaded[61]);
                         const auto target=widen(saved)+L"   "+probe_difficulty_label(probe_loaded[61]);
                         dialog_pick(L"Manual saves",saved!=context ? L"Load from the saved campaign section." : L"Load on the saved difficulty.",{target},L"OK",L"Cancel");
@@ -867,9 +867,27 @@ void manual_probe_ammo_tick(PPUContext& ctx,u8* base,u32 who) {
     }
     if (who!=kz3_player() || !manual_probe_solo(ctx) || !kz3_mouse_for_view() ||
         ld32(P(world+0x180))!=0) return;
-    // Make a single attempt on the first playable tick. No ongoing ammo override.
-    if (probe_loaded.size()<probe_disk_header || !probe_magazines(ctx,base,who,true))
-        kz_log("manual saves: magazine mismatch or unavailable, native counts kept");
+    if (probe_loaded.size()<probe_disk_header) { manual_probe_disk_pending=0; return; }
+    const auto now=GetTickCount64();
+    if (!probe_ammo_attempt) {
+        const unsigned saved=probe_loaded[61], live=probe_active_difficulty();
+        kz_log("manual saves: slot %d post-load difficulty saved=%u live=%u %s",
+            probe_index.load(),saved,live,!saved?"legacy unknown":saved==live?"match":"MISMATCH");
+        if (!probe_difficulty_matches(saved,live) ||
+            (!be(probe_loaded.data()+192,4) && !be(probe_loaded.data()+208,4))) {
+            manual_probe_disk_pending=0; return;
+        }
+        probe_ammo_started=now;
+    }
+    // Equipment may still be spawning when the world first becomes playable.
+    // Stop immediately on success. Never keep applying ammo during play.
+    if (now-probe_ammo_started<=750 && probe_ammo_attempt<30) {
+        ++probe_ammo_attempt;
+        if (!probe_magazines(ctx,base,who,true)) return;
+        kz_log("manual saves: magazine applied on attempt %u",probe_ammo_attempt);
+    } else {
+        kz_log("manual saves: no matching magazine after %u attempts, native counts kept",probe_ammo_attempt);
+    }
     manual_probe_disk_pending=0;
 }
 #endif

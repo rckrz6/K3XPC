@@ -6,6 +6,13 @@ static constexpr u32 probe_disk_capacity = 0x80000, probe_disk_header = 224;
 // V3 appends two magazine records. Persist values only, never guest addresses.
 struct ProbeMagazine { u32 kind=0, capacity=0, loaded=0, reserve=0; };
 static ProbeMagazine probe_mags[2];
+static u64 probe_ammo_started;
+static unsigned probe_ammo_attempt;
+static constexpr bool probe_difficulty_matches(unsigned saved,unsigned live) {
+    return saved==0 || (saved<=4 && live==saved);
+}
+static_assert(probe_difficulty_matches(2,2) && !probe_difficulty_matches(2,3) &&
+              !probe_difficulty_matches(2,0) && probe_difficulty_matches(0,2));
 static PPUFunc *probe_disk_world_tick_a, *probe_disk_world_tick_b;
 static std::atomic<int> probe_index{1};
 static std::string probe_context;
@@ -145,8 +152,13 @@ static u8 probe_active_difficulty() {
 // Same equipped-item accessor and magazine layout used by cheats_soldier.
 // Only copy reloadable magazines. Never persist a pointer or touch grenades.
 static bool probe_magazines(PPUContext& ctx,u8* base,u32 who,bool restore) {
+    const bool trace=restore && (probe_ammo_attempt==1 || probe_ammo_attempt==8 || probe_ammo_attempt==30);
+    auto unavailable=[&](const char* why) {
+        if(trace) kz_log("manual saves: ammo attempt %u: %s",probe_ammo_attempt,why);
+        return false;
+    };
     if (!restore) for(auto& mag:probe_mags) mag={};
-    if (!probe_disk_range(who,0x634) || !ld32(P(who+0x630))) return false;
+    if (!probe_disk_range(who,0x634) || !ld32(P(who+0x630))) return unavailable("inventory unavailable");
     constexpr u32 getter=0x61F8F8;
     if (getter<kz_text_begin || getter>=kz_text_end) return false;
     auto fn=kz_func_table[(getter-kz_text_begin)/4];
@@ -154,9 +166,10 @@ static bool probe_magazines(PPUContext& ctx,u8* base,u32 who,bool restore) {
     PPUContext c=ctx;
     c.r[1]-=0x200; c.r[3]=who; fn(c,base);
     const u32 item=(u32)c.r[3];
-    if (!probe_disk_range(item,0x24C) || ld32(P(item+0xF0))!=who) return false;
+    if (!probe_disk_range(item,0x24C)) return unavailable("no equipped item");
+    if (ld32(P(item+0xF0))!=who) return unavailable("item owner mismatch");
     const u32 kind=ld32(P(item));
-    if (kind!=0xF5B198 && kind!=0xF5D5B0 && kind!=0xF5E2D0) return false;
+    if (kind!=0xF5B198 && kind!=0xF5D5B0 && kind!=0xF5E2D0) return unavailable("item is not a supported gun");
     bool found=false;
     for(int i=0;i<2;i++) {
         const u32 ptr=ld32(P(item+0x23C+i*12));
@@ -173,6 +186,8 @@ static bool probe_magazines(PPUContext& ctx,u8* base,u32 who,bool restore) {
         } else {
             const auto* m=probe_loaded.data()+192+16*i;
             const u32 rounds=(u32)be(m+8,4), spare=(u32)be(m+12,4);
+            if (trace) kz_log("manual saves: attempt %u mag %d live %08X %u/%u + %u saved %08X %u/%u + %u",
+                probe_ammo_attempt,i,kind,loaded,cap,reserve,(u32)be(m,4),rounds,(u32)be(m+4,4),spare);
             if (be(m,4)!=kind || be(m+4,4)!=cap || rounds>cap || spare>65535) continue;
             // Native restore may transfer reserve into the gun or just refill it.
             if (loaded+reserve!=rounds+spare && reserve!=spare) continue;
@@ -181,7 +196,7 @@ static bool probe_magazines(PPUContext& ctx,u8* base,u32 who,bool restore) {
         }
         found=true;
     }
-    return found;
+    return found || unavailable("no matching ready magazine and ammo totals");
 }
 static bool probe_prepare_capture(u32 manager) {
     probe_address=ld32(P(manager+0x34));
@@ -264,8 +279,9 @@ static void probe_disk_tick(PPUFunc* orig, PPUContext& ctx, u8* base) {
         memcpy(P(at), previous.data(), previous.size());
         st32(P(manager + 0x38), old_n);
         if (state != 2) {
-            const bool ammo=state==3 && (be(slot.data()+192,4) || be(slot.data()+208,4));
-            manual_probe_disk_pending = ammo ? 3 : 0;
+            probe_ammo_started=0;
+            probe_ammo_attempt=0;
+            manual_probe_disk_pending = state==3 ? 3 : 0;
             kz_log("manual save probe: disk buffer supplied (%u bytes), native state %u, previous native buffer restored; verify gameplay", n, state);
         }
     } else {
