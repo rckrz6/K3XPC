@@ -443,6 +443,7 @@ static bool manual_probe_installed = false;
 static std::atomic<int> manual_probe_request{0};
 static std::atomic<u32> manual_probe_world{0};
 static std::atomic<u64> manual_probe_since{0};
+static std::atomic<bool> manual_probe_disk_pending{false};
 #if KZ_GAME == 3
 bool kz3_split(), kz3_cut_scene(), kz3_death_camera(), kz3_mouse_for_view(), kz3_in_game();
 u32 kz3_player(), kz3_soldier();
@@ -662,14 +663,14 @@ static void trace_call(PPUContext& ctx, u8* base) { // "PORTK5": row 5 of the co
     case 'j': { // Experimental test only; no normal checkpoint menu or save path is redirected.
         if (!strcmp(t + 5, "visible")) { text = manual_probe_solo(ctx, false, true) ? "1" : "0"; break; }
         if (!manual_probe_solo(ctx, false, true)) break;
-        if (strcmp(t + 5, "choose") || manual_probe_request.load()) break;
+        if (strcmp(t + 5, "choose") || manual_probe_request.load() || manual_probe_disk_pending.load()) break;
         const int choice = dialog_pick(L"Manual saves - engine test",
-            L"Test profile only. Its native checkpoint may change.",
-            {L"Request native save", L"Request native restore"}, L"Run test", L"Cancel");
-        if (choice >= 0 && choice <= 1 && manual_probe_solo(ctx, false, true)) {
+            L"Isolated test profile. Disk loading requires the same factory checkpoint.",
+            {L"Request native save", L"Request native restore", L"Load captured disk slot 1"}, L"Run test", L"Cancel");
+        if (choice >= 0 && choice <= 2 && manual_probe_solo(ctx, false, true)) {
             manual_probe_world = manual_probe_game(); manual_probe_since = GetTickCount64();
             manual_probe_request = choice + 1; text = "1";
-            kz_log("manual save probe: %s queued; waits for active gameplay", choice ? "restore" : "save");
+            kz_log("manual save probe: operation %d queued; waits for active gameplay", choice + 1);
         }
         break;
     }
@@ -714,11 +715,19 @@ static void hook_trace(u32 entry, u32 name, u32 stub) { // entry: {name, descrip
     u32 toc = ld32(P(ld32(P(entry + 4)) + 4)); kz_func_table[(slot - kz_text_begin) / 4] = trace_call; st32(P(stub), slot); st32(P(stub + 4), toc); st32(P(entry + 4), stub); // the stub's own words, which nothing executes, serve as the descriptor
 }
 #if KZ_GAME == 3
+#ifdef _WIN32
+#include "manual_disk_probe.h"
+#endif
 // Use only the two fixed calls, on the level scripting thread, not the pause-menu Lua state.
 // The existing development hook uses the same empty-stack sequence for calling Lua.
 static PPUFunc* manual_probe_time_orig;
 static void manual_probe_time(PPUContext& ctx, u8* base) {
     static thread_local bool inside = false;
+    if (manual_probe_disk_pending.load() &&
+        (GetTickCount64() - manual_probe_since.load() > 15000 || manual_probe_world.load() != manual_probe_game())) {
+        manual_probe_disk_pending = false;
+        kz_log("manual save probe: disk load expired before native restore");
+    }
     const int requested = manual_probe_request.load();
     const u32 state = (u32)ctx.r[3], top = state + 8, bottom = state + 12;
     if (!inside && requested) {
@@ -731,6 +740,17 @@ static void manual_probe_time(PPUContext& ctx, u8* base) {
             && kz3_player() && kz3_soldier() && fs_archive_quiet_ms() > 1000
             && guest_mapped(top) && guest_mapped(bottom) && ld32(P(top)) == ld32(P(bottom))) {
             if (manual_probe_request.exchange(0) == requested) {
+#ifdef _WIN32
+                if (requested == 3) {
+                    std::vector<u8> slot;
+                    if (!probe_disk_read(slot)) {
+                        kz_log("manual save probe: disk load refused: missing/corrupt slot or different checkpoint");
+                        manual_probe_time_orig(ctx, base); return;
+                    }
+                    manual_probe_since = GetTickCount64();
+                    manual_probe_disk_pending = true;
+                }
+#endif
                 inside = true;
                 // The verified native mode gate above covers both operations; the
                 // two Lua predicates have different semantics in the local campaign.
@@ -772,6 +792,9 @@ static void manual_probe_init() {
             kz_log("manual save probe: missing scripting function"); return;
         }
     }
+#ifdef _WIN32
+    if (!probe_disk_init()) { kz_log("manual save probe: disk loading unavailable for this executable"); return; }
+#endif
     PPUFunc*& f = kz_func_table[(0x873280 - kz_text_begin) / 4];
     manual_probe_time_orig = f; f = manual_probe_time; manual_probe_installed = true;
     kz_log("manual save probe: enabled for isolated userdata only");

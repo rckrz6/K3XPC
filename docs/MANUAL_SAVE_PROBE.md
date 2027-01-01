@@ -1,5 +1,30 @@
 # Manual saves: engine experiment (Windows, 1.2.4)
 
+## Second-stage disk-load experiment
+
+The first probe restored the player's exact location, total ammunition,
+grenades and killed enemies; magazines refill and bodies disappear. The
+snapshot was lost on returning to the main menu. A read-only diagnostic of
+the isolated test instance found a distinct native snapshot buffer in the
+world save manager. The buffer length and hash changed on a new manual save.
+
+For the next test only, the diagnostic captured one independent slot as
+`manual_saves/probe-slot-01.kzs` in the test userdata. Its container has
+`KZMSP001`, a little-endian payload length, the SHA-256 of the factory scratch
+checkpoint, the SHA-256 of the snapshot, and the native payload. No game
+files are included in the build. This is not yet a shipping save format.
+
+After restarting the test game, choose the original Continue, then in stable
+solo gameplay select MANUAL SAVES (TEST) > Load captured disk slot 1. The
+loader rejects missing/corrupt files and a different factory checkpoint. It
+uses the original native restore request and briefly supplies the validated
+payload to the engine's native load state, then attempts to restore the
+previous native checkpoint buffer. Verify the position, ammo, grenade count,
+enemies, and factory Continue afterward. Inspect the probe log if the load
+fails. A successful build or a submitted Lua call is not evidence of correct
+restoration. Cross-level loads, save-from-menu, multiple slots, loading from
+main menu, and all restricted-area enforcement remain unimplemented.
+
 This is a diagnostic build on the personal controller branch, not a released
 save-anywhere feature. It does not add a new checkpoint format, override a
 normal slot, or claim that a native save request succeeded. The native engine
