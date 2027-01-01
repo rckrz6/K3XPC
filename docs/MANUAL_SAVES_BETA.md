@@ -32,6 +32,7 @@ a mission changes. Use a test profile or keep a backup of your progress.
 | Save, load or delete | Pause solo campaign and choose **Manual Saves (Beta)**. Overwrite and delete require confirmation. Back cancels. |
 | Load after restarting | Choose **Campaign → Load Manual Save (Beta)**. The list includes the quicksave. |
 | Quick Save | **F5** replaces the quicksave only. Wait for **Quick save complete** before exiting. |
+| Delete a quicksave | In the pause menu, choose **Manual Saves (Beta) → Delete Save**, select the quicksave and confirm. **Back** cancels. |
 | Quick Load | **F8** loads the quicksave without confirmation. Unsaved progress will be lost. |
 | Change keys | Use **PC Settings → Mouse and Keyboard**. The menu shows the current bindings. If a default key was already in use, check for an unbound action. |
 
@@ -98,6 +99,9 @@ does not establish where a file came from.
   and difficulty. Check that Continue and Restart still use native checkpoints.
 - Rebind Quick Save and Quick Load. Check both menu hints and actual keys.
   Try repeated loads during a transition and a queued load interrupted by death.
+- Cancel a quicksave deletion and check that Quick Load still works. Then
+  confirm deletion and check that Quick Load reports no quicksave, numbered
+  saves still load and Quick Save can create a new quicksave.
 - Check that co-op, movies and restricted states prevent manual saves.
 - For unexpected behavior, include the section, difficulty, action and
   relevant `manual saves:` lines from `userdata/k3xpc.log` on a normal launch.

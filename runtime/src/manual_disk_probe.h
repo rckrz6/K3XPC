@@ -303,7 +303,7 @@ static std::string probe_menu(PPUContext& ctx,const char* op) {
         }
         kz_log("manual saves: %s requested",op);
         if (verb=="campaign") return probe_begin(index,ManualRoute::Lobby) ? "1":"0";
-        if (index==quick_slot && verb!="load") return "0";
+        if (index==quick_slot && verb!="load" && verb!="delete") return "0";
         if (!manual_probe_solo(ctx) || !manual_player_ready()) return "0";
         const auto row=probe_row(index);
         if (verb=="delete") {

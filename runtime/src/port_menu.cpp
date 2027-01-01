@@ -549,6 +549,9 @@ static std::string manual_slot_script(bool campaign) {
     const std::string owner=campaign ? "campaignscript" : "optionsscript";
     return "global msOwner = \""+owner+"\""+nl+R"lua(global msAction = ""
 global msIndex = ""
+function PortAllowsQuickSlot(action)
+    return action == "load" or action == "campaign" or action == "delete"
+end
 function PortSlots(action)
     ceTrace("PORTjopening")
     msAction = action
@@ -578,12 +581,12 @@ function PortSlots(action)
     end
     local quick = gRoot:GetTag("ms6")
     if quick then
-        local loading = action == "load" or action == "campaign"
-        quick:SetVisible(loading)
-        if loading then
+        local showQuick = PortAllowsQuickSlot(action)
+        quick:SetVisible(showQuick)
+        if showQuick then
             quick:SetAttribute("label",ceTrace("PORTjrow6"))
-            quick:SetEnabled(ceTrace("PORTjdisplay6") == "V")
         end
+        quick:SetEnabled(showQuick and ceTrace("PORTjdisplay6") == "V")
     end
     ceTrace("PORTjready")
     gMenu:DoAction("dialog(dlg_slots, "..msOwner..", PortSlotClose)")
@@ -604,7 +607,7 @@ function PortSlotClose(e)
     for i=1,6 do
         if value == ("slot"..i) then index = ""..i end
     end
-    if index == "" or (index == "6" and msAction ~= "campaign" and msAction ~= "load") then return end
+    if index == "" or (index == "6" and not PortAllowsQuickSlot(msAction)) then return end
     local state = ceTrace("PORTjstate"..index)
     if state ~= "V" and not (msAction == "save" and (state == "E" or state == "X")) then return end
     msIndex = index
@@ -612,9 +615,9 @@ function PortSlotClose(e)
         PortSlotRun()
         return
     end
+    local target = "SLOT "..msIndex
+    if msIndex == "6" then target = "QUICK SAVE" end
     if msAction == "load" then
-        local target = "SLOT "..msIndex
-        if msIndex == "6" then target = "QUICK SAVE" end
         gRoot:GetTag("dlg_slot_load"):SetAttribute("label","LOAD "..target.."? UNSAVED PROGRESS WILL BE LOST.")
         gMenu:DoAction("dialog(dlg_slot_load, "..msOwner..", PortSlotConfirm)")
         return
@@ -626,7 +629,7 @@ function PortSlotClose(e)
         msg = "REPLACE THE SAVE IN SLOT "..msIndex.."?"
         verb = "REPLACE"
     elseif msAction == "delete" then
-        msg = "MOVE SLOT "..msIndex.." TO THE RECYCLE BIN?"
+        msg = "MOVE "..target.." TO THE RECYCLE BIN?"
         verb = "DELETE"
     else
         msIndex = ""
