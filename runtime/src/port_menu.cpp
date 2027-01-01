@@ -768,7 +768,16 @@ static bool k3_pause(std::string& s) { // OPTIONS of the pause menu: PC SETTINGS
     return replace_once(s, last, last + k3_items("ltm_port_pc", "PC SETTINGS", (std::string("open(") + k3_pc_page + ")").c_str(), "wide"))
         && replace_once(s, "\t<script id=\"settingscript\">" + nl + "<![CDATA[", "\t<script id=\"settingscript\">" + nl + "<![CDATA[" + nl + k3_lang_function() + "function OnPageOn()" + nl + "PortShow(\"ltm_port_pc\", PortLang())" + nl + "end" + nl);
 }
-static const Page pages_kz3[] = { { "/GUM/LOGO.GUM", "/GUM/LOGO.GUM", "", k3_logo }, { "/GUM/PREINTRO.GUM", "/GUM/PREINTRO.GUM", "", k3_story }, { "/GUM/INTRO.GUM", "/GUM/INTRO.GUM", "", k3_first }, { "/GUM/EPILEPSYWARNING.GUM", "/GUM/EPILEPSYWARNING.GUM", "", k3_notice }, { "/GUM/HEALTHWARNING.GUM", "/GUM/HEALTHWARNING.GUM", "", k3_notice }, { "/GUM/TITLESCREEN.GUM", "/GUM/TITLESCREEN.GUM", "", k3_title }, { "/COMMON/LOADING.GUM", "/COMMON/LOADING.GUM", "", k3_film_loading }, { "/COMMON/MOVIEMENU.GUM", "/COMMON/MOVIEMENU.GUM", "", k3_film_scene }, { "/COMMON/DEBUGOPTIONS.GUM", "/COMMON/DEBUGOPTIONS.GUM", "", k3_keys }, { "/GUM/MAINMENU.GUM", "/GUM/MAINMENU.GUM", "", k3_main }, { "/GUM/CAMPAIGN/CAMPAIGNLOBBY.GUM", "/GUM/CAMPAIGN/CAMPAIGNLOBBY.GUM", "", k3_manual_lobby }, { "/GUM/CAMPAIGN/CAMPAIGNOPTIONS.GUM", "/GUM/CAMPAIGN/CAMPAIGNOPTIONS.GUM", "", k3_campaign_pause }, { "/INGAME/OPTIONS.GUM", "/INGAME/OPTIONS.GUM", "", k3_match_pause }, { "/INGAME/SPAWNSELECT.GUM", "/INGAME/SPAWNSELECT.GUM", "", k3_spawn }, { "/CONNECT/NETWORKERROR.GUM", "/CONNECT/NETWORKERROR.GUM", "", k3_neterror }, { "/CAMPAIGN/CAMPAIGNSETTINGS.GUM", "/CAMPAIGN/CAMPAIGNSETTINGS.GUM", "", k3_pause },
+static bool k3_manual_basic_loading(std::string& s) {
+    if (!manual_probe_enabled()) return true;
+    // A fast level may already be ready when the replacement page opens.
+    // Read the current flag once as well as listening for subsequent changes.
+    const std::string fade="\t\t\tgMenu:FadeUp(0.5)"+nl;
+    return replace_once(s,fade,fade+"if ceTrace(\"PORTjbasic\") == \"1\" then LoadingDataChanged() end"+nl);
+}
+static const Page pages_kz3[] = {
+    { "/COMMON/BASICLOADING.GUM", "/COMMON/BASICLOADING.GUM", "", k3_manual_basic_loading },
+    { "/GUM/LOGO.GUM", "/GUM/LOGO.GUM", "", k3_logo }, { "/GUM/PREINTRO.GUM", "/GUM/PREINTRO.GUM", "", k3_story }, { "/GUM/INTRO.GUM", "/GUM/INTRO.GUM", "", k3_first }, { "/GUM/EPILEPSYWARNING.GUM", "/GUM/EPILEPSYWARNING.GUM", "", k3_notice }, { "/GUM/HEALTHWARNING.GUM", "/GUM/HEALTHWARNING.GUM", "", k3_notice }, { "/GUM/TITLESCREEN.GUM", "/GUM/TITLESCREEN.GUM", "", k3_title }, { "/COMMON/LOADING.GUM", "/COMMON/LOADING.GUM", "", k3_film_loading }, { "/COMMON/MOVIEMENU.GUM", "/COMMON/MOVIEMENU.GUM", "", k3_film_scene }, { "/COMMON/DEBUGOPTIONS.GUM", "/COMMON/DEBUGOPTIONS.GUM", "", k3_keys }, { "/GUM/MAINMENU.GUM", "/GUM/MAINMENU.GUM", "", k3_main }, { "/GUM/CAMPAIGN/CAMPAIGNLOBBY.GUM", "/GUM/CAMPAIGN/CAMPAIGNLOBBY.GUM", "", k3_manual_lobby }, { "/GUM/CAMPAIGN/CAMPAIGNOPTIONS.GUM", "/GUM/CAMPAIGN/CAMPAIGNOPTIONS.GUM", "", k3_campaign_pause }, { "/INGAME/OPTIONS.GUM", "/INGAME/OPTIONS.GUM", "", k3_match_pause }, { "/INGAME/SPAWNSELECT.GUM", "/INGAME/SPAWNSELECT.GUM", "", k3_spawn }, { "/CONNECT/NETWORKERROR.GUM", "/CONNECT/NETWORKERROR.GUM", "", k3_neterror }, { "/CAMPAIGN/CAMPAIGNSETTINGS.GUM", "/CAMPAIGN/CAMPAIGNSETTINGS.GUM", "", k3_pause },
     { "/COOP/OLD_CREATEGAME.GUM", "/COOP/OLD_CREATEGAME.GUM", "", k3_pc }, { "/COOP/OLD_JOINGAME.GUM", "/COOP/OLD_JOINGAME.GUM", "", k3_gfx }, { "/CAMPAIGN/CAMPAIGNTESTLEVELS.GUM", "/CAMPAIGN/CAMPAIGNTESTLEVELS.GUM", "", k3_pad }, { "/COMMON/3DSETTINGS.GUM", "/COMMON/3DSETTINGS.GUM", "", k3_3d }, { "/MULTIPLAYER/CHEATS.GUM", "/MULTIPLAYER/CHEATS.GUM", "", k3_disp }, { "/COMMON/DEBUGLOADINGHINTS.GUM", "/COMMON/DEBUGLOADINGHINTS.GUM", "", k3_cheats },
     { "/PREVIEW/COVERSCREEN.GUM", "/PREVIEW/COVERSCREEN.GUM", "", k3_trophies }, { "/PREVIEW/PLAYFOOTAGE.GUM", "/PREVIEW/PLAYFOOTAGE.GUM", "", k3_trophy_list }, { "/PREVIEW/TROPHYCHECK.GUM", "/PREVIEW/TROPHYCHECK.GUM", "", k3_trophy_options } };
 // The package is a dump of objects: a table with the size of each, then the objects. A page is {size of what follows, text}, the text {FE, 16-bit length, bytes}.
@@ -957,11 +966,12 @@ static void manual_probe_time(PPUContext& ctx, u8* base) {
     static thread_local bool inside = false;
     if (manual_probe_disk_pending.load() &&
         (GetTickCount64() - manual_probe_since.load() > 15000 || manual_probe_world.load() != manual_probe_game())) {
-        manual_probe_disk_pending = false;
+        const int expired=manual_probe_disk_pending.exchange(0);
 #ifdef _WIN32
         manual_cover_until=0;
+        if (expired) rsx::show_manual_notice(expired==1 ? 7 : 8);
 #endif
-        kz_log("manual save probe: disk load expired before native restore");
+        kz_log("manual save probe: operation %d expired or changed world",expired);
     }
     const u32 state = (u32)ctx.r[3], top = state + 8, bottom = state + 12;
 #ifdef _WIN32
@@ -1009,6 +1019,7 @@ static void manual_probe_time(PPUContext& ctx, u8* base) {
             manual_probe_request = 0;
 #ifdef _WIN32
             if (requested==2) manual_cover_until=0;
+            rsx::show_manual_notice(requested==1 ? 7 : 8);
 #endif
             kz_log("manual save probe: cancelled (no safe gameplay tick or level changed): game=%d input=%d player=%d soldier=%d film=%d quiet=%llu stack-empty=%d",
                 (int)kz3_in_game(), (int)kz3_mouse_for_view(), (int)(kz3_player()!=0), (int)(kz3_soldier()!=0), (int)kz3_film_on(),

@@ -153,7 +153,12 @@ static ManualRoute probe_stage_now() {
     auto stage=probe_route.load();
     if (stage!=ManualRoute::Idle && GetTickCount64()>probe_until.load() &&
         probe_route.compare_exchange_strong(stage,ManualRoute::Idle))
-        { manual_cover_until=0; kz_log("manual saves: cancelled expired campaign transition"); }
+        {
+            manual_cover_until=0;
+            probe_skip_once=false;
+            rsx::show_manual_notice(8);
+            kz_log("manual saves: cancelled expired campaign transition");
+        }
     return probe_route.load();
 }
 static bool probe_launch_ok(const std::vector<u8>& d) {
@@ -180,6 +185,12 @@ static std::string probe_menu(PPUContext& ctx,const char* op) {
     if (!strcmp(op,"opening") || !strcmp(op,"missing") || !strcmp(op,"titled") ||
         !strcmp(op,"ready") || !strcmp(op,"closed")) {
         kz_log("manual saves: slot picker %s",op);
+        return "1";
+    }
+    if (!strcmp(op,"basic")) {
+        if (stage!=ManualRoute::Waiting || !manual_restore_cover()) return "0";
+        probe_skip_once=false;
+        kz_log("manual saves: BasicLoading opened; checking current load status");
         return "1";
     }
     if (!strcmp(op,"early")) {
@@ -320,10 +331,10 @@ static void probe_disk_tick(PPUFunc* orig, PPUContext& ctx, u8* base) {
     const u32 world = manual_probe_game(), manager = world + 0x17C;
     if (!world || world != manual_probe_world.load() || GetTickCount64() - manual_probe_since.load() > 15000 ||
         !manual_probe_solo(ctx, false)) {
-        manual_probe_disk_pending = false;
+        const int cancelled=manual_probe_disk_pending.exchange(0);
         manual_cover_until=0;
-        rsx::show_manual_notice(8);
-        kz_log("manual save probe: disk load cancelled (world/mode/time changed)"); orig(ctx, base); return;
+        if (cancelled) rsx::show_manual_notice(cancelled==1 ? 7 : 8);
+        kz_log("manual save probe: operation %d cancelled (world/mode/time changed)",cancelled); orig(ctx, base); return;
     }
     if (!probe_disk_range(manager, 0x44) || ld32(P(manager)) != 0x00F39640) {
         orig(ctx, base); return;
@@ -335,16 +346,19 @@ static void probe_disk_tick(PPUFunc* orig, PPUContext& ctx, u8* base) {
         if ((count && (count!=1 || !probe_disk_range(queue,12) || ld32(P(queue))>2 || P(queue+4)[0])) ||
             ld32(P(manager+0x2c)) || ld32(P(manager+0x30))) {
             kz_log("manual saves: unexpected native queue or file activity, skipping capture");
+            rsx::show_manual_notice(7);
             manual_probe_disk_pending=0; orig(ctx,base); return;
         }
         const auto& previous=probe_previous;
         const u32 at=probe_address, old_n=(u32)previous.size();
         if (at!=ld32(P(manager+0x34)) || !probe_disk_range(at,probe_disk_capacity) || !old_n) {
+            rsx::show_manual_notice(7);
             kz_log("manual saves: no valid previous checkpoint"); manual_probe_disk_pending=0; orig(ctx,base); return;
         }
         nested=true; orig(ctx,base); nested=false;
-        if (manual_probe_game()!=world || !probe_disk_range(manager,0x44) || ld32(P(manager+0x34))!=at ||
+        if (manual_probe_game()!=world || !probe_disk_range(manager,0x44) || ld32(P(manager))!=0x00F39640 || ld32(P(manager+0x34))!=at ||
             !probe_disk_range(at,probe_disk_capacity) || ld32(P(manager+0x2c)) || ld32(P(manager+0x30))) {
+            rsx::show_manual_notice(7);
             kz_log("manual saves: manager changed during capture, check test checkpoint"); manual_probe_disk_pending=0; return;
         }
         const u32 n=ld32(P(manager+0x38));

@@ -20,6 +20,7 @@
 
 #if KZ_GAME == 3 && defined(_WIN32)
 bool manual_restore_cover();
+void kz_log(const char* fmt, ...);
 #endif
 bool pad_xbox_prompts(); // input.cpp
 namespace rsx {
@@ -37,6 +38,7 @@ static std::vector<u8> compose(u32& w, u32& h, int state = 1, float done = 0) { 
         std::vector<u8> px = image_read(shown_image, 4); const u32 iw = shown_image->w;
         for (u32 y = 0; y < h; y++) for (u32 x = 0; x < w; x++) { const u8* s = &px[((size_t)(y * sh / h) * iw + x * sw / w) * 4]; u8* d = (u8*)bits + ((size_t)y * w + x) * 4; for (int c = 0; c < 3; c++) d[c] = (u8)(s[c] * 3 / 10); d[3] = 255; }
     }
+    if (state == 3) memset(bits, 0, out.size());
     SetBkMode(dc, TRANSPARENT); const int u = (int)h / 72; // one unit is 10 lines of a 720-line picture
     auto font = [&](int px, int weight) { return CreateFontW(-px, 0, 0, 0, weight, 0, 0, 0, DEFAULT_CHARSET, 0, 0, ANTIALIASED_QUALITY, 0, L"Arial"); };
     auto text = [&](const wchar_t* t, int y, int px, int weight, COLORREF c) { HFONT f = font(px, weight); HGDIOBJ o = SelectObject(dc, f); SetTextColor(dc, c); RECT rc{ 0, y, (LONG)w, y + px * 2 }; DrawTextW(dc, t, -1, &rc, DT_CENTER | DT_TOP | DT_SINGLELINE); SelectObject(dc, o); DeleteObject(f); };
@@ -90,6 +92,11 @@ void flip_hidden() { // queue thread, backend_flip
 #if KZ_GAME == 3 && defined(_WIN32)
     // A normal loading frame must not replace the manual cover mid-restore.
     manual=wanted!=1 && manual_restore_cover();
+    static bool covered=false;
+    if (covered!=manual) {
+        covered=manual;
+        kz_log("manual saves: cover %s at %llu ms",manual ? "on":"off",(unsigned long long)GetTickCount64());
+    }
 #endif
     if (!manual && wanted != 2) { if (loading) { image_release(loading); loading = nullptr; loading_step = -1; } return; }
     const float done = progress; const int step = manual ? -2 : (int)(done * 36);
