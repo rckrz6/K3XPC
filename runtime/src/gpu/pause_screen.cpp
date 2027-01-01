@@ -17,6 +17,10 @@
 #include <cstring>
 #include <string>
 #include <vector>
+#if KZ_GAME == 3 && defined(_WIN32)
+bool manual_restore_cover();
+void kz_log(const char* fmt, ...);
+#endif
 
 int pad_prompt_mode(); // input.cpp
 namespace rsx {
@@ -41,6 +45,7 @@ static std::vector<u8> compose(u32& w, u32& h, int mode, int state = 1, float do
         std::vector<u8> px = image_read(shown_image, 4); const u32 iw = shown_image->w;
         for (u32 y = 0; y < h; y++) for (u32 x = 0; x < w; x++) { const u8* s = &px[((size_t)(y * sh / h) * iw + x * sw / w) * 4]; u8* d = (u8*)bits + ((size_t)y * w + x) * 4; for (int c = 0; c < 3; c++) d[c] = (u8)(s[c] * 3 / 10); d[3] = 255; }
     }
+    if (state == 3) memset(bits, 0, out.size());
     SetBkMode(dc, TRANSPARENT); const int u = (int)h / 72; // one unit is 10 lines of a 720-line picture
     auto font = [&](int px, int weight) { return CreateFontW(-px, 0, 0, 0, weight, 0, 0, 0, DEFAULT_CHARSET, 0, 0, ANTIALIASED_QUALITY, 0, L"Arial"); };
     auto text = [&](const wchar_t* t, int y, int px, int weight, COLORREF c) { HFONT f = font(px, weight); HGDIOBJ o = SelectObject(dc, f); SetTextColor(dc, c); RECT rc{ 0, y, (LONG)w, y + px * 2 }; DrawTextW(dc, t, -1, &rc, DT_CENTER | DT_TOP | DT_SINGLELINE); SelectObject(dc, o); DeleteObject(f); };
@@ -48,7 +53,9 @@ static std::vector<u8> compose(u32& w, u32& h, int mode, int state = 1, float do
     const int mid = (int)h / 2; HBRUSH band = CreateSolidBrush(RGB(14, 14, 14)), bar = CreateSolidBrush(RGB(70, 70, 66)), red = CreateSolidBrush(RGB(170, 24, 20));
     RECT b{ 0, mid - 9 * u, (LONG)w, mid + 9 * u }; FillRect(dc, &b, band); RECT rl{ 0, mid - 9 * u, (LONG)w, mid - 9 * u + u / 3 + 1 }; FillRect(dc, &rl, red);
     RECT sel{ (LONG)w / 2 - 14 * u, mid - u / 2, (LONG)w / 2 + 14 * u, mid + 3 * u };
-    if (state == 2) { // the game is not ready to skip: a bar fills until it is
+    if (state == 3) {
+        text(L"RESTORING MANUAL SAVE", mid - 2 * u, 4 * u, FW_BOLD, RGB(225, 225, 220));
+    } else if (state == 2) { // the game is not ready to skip: a bar fills until it is
         text(say("LOADING").c_str(), mid - 7 * u, 4 * u, FW_BOLD, RGB(225, 225, 220));
         HBRUSH dim = CreateSolidBrush(RGB(34, 34, 32)); FillRect(dc, &sel, dim); DeleteObject(dim);
         RECT fill{ sel.left, sel.top, sel.left + (LONG)((sel.right - sel.left) * std::min(std::max(done, 0.f), 1.f)), sel.bottom }; FillRect(dc, &fill, red);
@@ -88,13 +95,28 @@ static std::vector<u8> compose(u32& w, u32& h, int mode, int state = 1, float do
 // as the idle tick must not end the passes of a running game. The picture is made again as the bar moves (every half second).
 static Image* loading = nullptr; static int loading_step = -1;
 void flip_hidden() { // queue thread, backend_flip
+#if KZ_GAME == 3 && defined(_WIN32)
+    bool manual=false;
+    // A normal loading frame must not replace the manual cover mid-restore.
+    manual=wanted!=1 && manual_restore_cover();
+    static bool covered=false;
+    if (covered!=manual) {
+        covered=manual;
+        kz_log("manual saves: cover %s at %llu ms",manual ? "on":"off",(unsigned long long)GetTickCount64());
+    }
+    if (!manual && wanted != 2) { if (loading) { image_release(loading); loading = nullptr; loading_step = -1; } return; }
+    const float done = progress; const int step = manual ? -2 : (int)(done * 36);
+    const int state = manual ? 3 : 2;
+#else
     if (wanted != 2) { if (loading) { image_release(loading); loading = nullptr; loading_step = -1; } return; }
     const float done = progress; const int step = (int)(done * 36);
+    const int state = 2;
+#endif
     static int loading_mode = -1;
     const int mode = movie_prompt_mode();
     if (!loading || step != loading_step || mode != loading_mode) {
         loading_mode = mode;
-        if (loading) image_release(loading); loading_step = step; u32 w, h; std::vector<u8> px = compose(w, h, mode, 2, done);
+        if (loading) image_release(loading); loading_step = step; u32 w, h; std::vector<u8> px = compose(w, h, mode, state, done);
         loading = image_create({ VK_FORMAT_B8G8R8A8_UNORM, w, h, 1, 1, 1, 1, false, false, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT });
         ring_room(px.size() + 64, 0); RingPtr r = ring_alloc((u32)px.size(), 16); memcpy(r.p, px.data(), px.size()); VkBufferImageCopy c{}; c.bufferOffset = r.off; c.imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 }; c.imageExtent = { w, h, 1 };
         pre_upload(loading, &c, 1);

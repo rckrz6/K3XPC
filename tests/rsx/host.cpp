@@ -56,6 +56,9 @@ void thread_critical() {} void thread_role(char) {} // placement.cpp: no game th
 int pad_prompt_mode() { return 0; }
 u64 host_flips; u64 gcm_flips() { return host_flips; }                 // counted by whoever sends the flips (tools/rsxreplay): KZ_GPU_PASSES divides by them
 void display_window(void*) {}
+#if KZ_GAME == 3 && defined(_WIN32)
+bool manual_restore_cover() { return false; }
+#endif
 // no trophies here: the thread that paints their pop-ups waits for ever
 #include "../../runtime/src/trophy.h"
 bool trophy_wait_notice(TrophyNotice&, unsigned) { Sleep(INFINITE); return false; }

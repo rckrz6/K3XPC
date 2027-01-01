@@ -4,6 +4,7 @@
 #define NOMINMAX
 #include <windows.h>
 #ifdef _WIN32
+#include "../manual_notice.h"
 #include <d2d1.h>
 #include <dwrite.h>
 #include <wincodec.h>
@@ -54,7 +55,22 @@ static IWICImagingFactory* new_wic() { CoInitializeEx(nullptr, COINIT_MULTITHREA
 // ---- the pop-up
 static std::mutex toast_lock; static std::condition_variable toast_cv; static Picture toast; static std::atomic<bool> toast_ready{ false };
 #ifdef _WIN32
-static bool paint_toast(const TrophyNotice& n, float u, Picture& out) {
+static std::atomic<int> saved_slot{0};
+static std::atomic<bool> save_labels_ready{false};
+static constexpr int save_notice_count=QuickLoadTimeout;
+static Picture save_labels[save_notice_count];
+void show_manual_notice(int slot) {
+    if (slot==ClearManualNotices) saved_slot.store(slot);
+    else if (slot==ClearLoadNotice) {
+        // Retire an old load message even if it has reached the screen. Leave
+        // an unrelated save result alone if it still awaits its first frame.
+        int pending=saved_slot.load();
+        while (pending==NoManualNotice || is_load_notice(pending)) {
+            if (saved_slot.compare_exchange_weak(pending,ClearLoadNotice)) break;
+        }
+    } else if (slot>=1 && slot<=save_notice_count) saved_slot.store(slot);
+}
+static bool paint_toast(const TrophyNotice& n, float u, Picture& out, bool saved=false) {
     static IWICImagingFactory* const wic = new_wic(); static Com<ID2D1Factory> d2d; static Com<IDWriteFactory> dw;
     if (!d2d.p) { D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, d2d.put()); DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory), (IUnknown**)dw.put()); } if (!wic || !d2d.p || !dw.p) return false;
     auto wide = [](const std::string& s) { std::wstring w(MultiByteToWideChar(CP_UTF8, 0, s.data(), (int)s.size(), nullptr, 0), 0); MultiByteToWideChar(CP_UTF8, 0, s.data(), (int)s.size(), w.data(), (int)w.size()); std::wstring c(w.size() + 8, 0); const int n = LCMapStringEx(LOCALE_NAME_INVARIANT, LCMAP_UPPERCASE | LCMAP_LINGUISTIC_CASING, w.data(), (int)w.size(), c.data(), (int)c.size(), nullptr, nullptr, 0); if (n > 0) { c.resize(n); return c; } return w; }; // capitals, as everywhere in the game
@@ -65,8 +81,8 @@ static bool paint_toast(const TrophyNotice& n, float u, Picture& out) {
     // as wide as its name needs, between 400 and 640; a longer name takes a second line
     Com<IDWriteTextLayout> head, name, kind; const auto hm = layout(wide(tr(said ? "INVITATION" : "TROPHY EARNED")), 17 * u, DWRITE_FONT_WEIGHT_SEMI_BOLD, 500 * u, 24 * u, head), km = layout(*grade ? wide(tr(grade)) : std::wstring(L" "), 17 * u, DWRITE_FONT_WEIGHT_SEMI_BOLD, 300 * u, 24 * u, kind); if (!head.p || !kind.p) return false;
     float want; { Com<IDWriteTextLayout> one; want = layout(wide(what), 27 * u, DWRITE_FONT_WEIGHT_NORMAL, 4000 * u, 40 * u, one).widthIncludingTrailingWhitespace; }
-    const float left = (said ? 24 : 118) * u, inner = std::clamp(std::max(want + 2 * u, hm.width + km.width + 60 * u), 266 * u, 506 * u); const auto nm = layout(wide(what), (want > 506 * u ? 23 : 27) * u, DWRITE_FONT_WEIGHT_NORMAL, inner, 74 * u, name); if (!name.p) return false;
-    const u32 w = (u32)std::ceil(left + inner + 20 * u), h = (u32)std::ceil(112 * u);
+    const float left = (saved ? 20 : said ? 24 : 118) * u, inner = saved ? want + 2 * u : std::clamp(std::max(want + 2 * u, hm.width + km.width + 60 * u), 266 * u, 506 * u); const auto nm = layout(wide(what), (want > 506 * u ? 23 : 27) * u, DWRITE_FONT_WEIGHT_NORMAL, inner, 74 * u, name); if (!name.p) return false;
+    const u32 w = (u32)std::ceil(left + inner + 20 * u), h = (u32)std::ceil((saved ? 54 : 112) * u);
     Com<IWICBitmap> bm; if (FAILED(wic->CreateBitmap(w, h, GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnLoad, bm.put()))) return false;
     Com<ID2D1RenderTarget> rt; if (FAILED(d2d->CreateWicBitmapRenderTarget(bm.p, D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_SOFTWARE, D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED)), rt.put()))) return false; rt->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE); rt->SetDpi(96, 96);
     Com<ID2D1SolidColorBrush> b; rt->CreateSolidColorBrush(D2D1::ColorF(0, 0, 0, 1), b.put()); auto box = [&](float x0, float y0, float x1, float y1, u32 rgb, float a) { b->SetColor(D2D1::ColorF(rgb, a)); rt->FillRectangle(D2D1::RectF(x0, y0, x1, y1), b.p); };
@@ -77,10 +93,14 @@ static bool paint_toast(const TrophyNotice& n, float u, Picture& out) {
     { const D2D1_GRADIENT_STOP g[2] = { { 0, D2D1::ColorF(0x7A0E08, .62f) }, { 1, D2D1::ColorF(0x2A0504, .30f) } }; Com<ID2D1GradientStopCollection> gc; Com<ID2D1LinearGradientBrush> gb; if (SUCCEEDED(rt->CreateGradientStopCollection(g, 2, gc.put())) && SUCCEEDED(rt->CreateLinearGradientBrush(D2D1::LinearGradientBrushProperties({ 0, 0 }, { 0, H }), gc.p, gb.put()))) rt->FillRectangle(D2D1::RectF(0, 0, W, H), gb.p); }
     for (float y : { 0.f, H - line }) box(0, y, W, y + line, RED, 1); box(0, line, W, line * 3, 0xFF3A14, .16f); box(0, H - line * 3, W, H - line, 0xFF3A14, .16f); // the frame's red lines
     const float bar = std::max(2.f, std::round(2.6f * u)), tick = std::round(7 * u); for (int k = 0; k < 2; k++) { const float x = k ? W - bar : 0; box(x, 0, x + bar, H, WARM, 1); box(k ? W - tick : 0, 0, k ? W : tick, bar, WARM, 1); box(k ? W - tick : 0, H - bar, k ? W : tick, H, WARM, 1); } // brackets, as round the row that is chosen
-    const u32 is = (u32)std::lround(84 * u); const float ix = std::round(16 * u), iy = std::round(14 * u); if (!said) box(ix - line, iy - line, ix + is + line, iy + is + line, RED, 0.9f);
-    Com<IWICBitmapSource> pic; Com<ID2D1Bitmap> icon; if (scaled(wic, n.png, is, pic.put()) && SUCCEEDED(rt->CreateBitmapFromWicBitmap(pic.p, nullptr, icon.put()))) rt->DrawBitmap(icon.p, D2D1::RectF(ix, iy, ix + is, iy + is));
-    write(head, left, 10 * u, DIM); const float kx = W - 20 * u - km.width; write(kind, kx, 10 * u, WARM); if (!said) box(kx - 17 * u, 14 * u, kx - 7 * u, 24 * u, metal, 1);
-    glow(name, left, 34 * u + std::max(0.f, (H - 40 * u - nm.height) / 2), WARM);
+    if (saved) {
+        glow(name, left, (H - nm.height) * .5f, WARM);
+    } else {
+        const u32 is = (u32)std::lround(84 * u); const float ix = std::round(16 * u), iy = std::round(14 * u); if (!said) box(ix - line, iy - line, ix + is + line, iy + is + line, RED, 0.9f);
+        Com<IWICBitmapSource> pic; Com<ID2D1Bitmap> icon; if (scaled(wic, n.png, is, pic.put()) && SUCCEEDED(rt->CreateBitmapFromWicBitmap(pic.p, nullptr, icon.put()))) rt->DrawBitmap(icon.p, D2D1::RectF(ix, iy, ix + is, iy + is));
+        write(head, left, 10 * u, DIM); const float kx = W - 20 * u - km.width; write(kind, kx, 10 * u, WARM); if (!said) box(kx - 17 * u, 14 * u, kx - 7 * u, 24 * u, metal, 1);
+        glow(name, left, 34 * u + std::max(0.f, (H - 40 * u - nm.height) / 2), WARM);
+    }
     if (FAILED(rt->EndDraw())) return false; out.w = w; out.h = h; out.px.resize((size_t)w * h * 4); WICRect r{ 0, 0, (INT)w, (INT)h }; return SUCCEEDED(bm->CopyPixels(&r, w * 4, (UINT)out.px.size(), out.px.data()));
 }
 #else
@@ -101,6 +121,33 @@ static bool paint_toast(const TrophyNotice& n, float u, Picture& out) { // the s
 #endif
 static void toast_painter() { // asleep until a trophy is completed
     SetThreadDescription(GetCurrentThread(), L"trophy pop-ups"); SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+#if KZ_GAME == 3 && defined(_WIN32)
+    // Prepare notifications independently of the game thread and menu startup order.
+    {
+        while (!lines()) Sleep(200);
+        const float scale = std::max(lines(),360u) / 1080.f;
+        for (int i=0; i<save_notice_count; ++i) {
+            TrophyNotice label{};
+            switch (i+1) {
+                case SlotRecycled: label.name="Save moved to Recycle Bin"; break;
+                case SaveFailed: label.name="Save operation failed"; break;
+                case LoadCancelled: label.name="Load cancelled"; break;
+                case QuickSaveComplete: label.name="Quick save complete"; break;
+                case NoQuickSave: label.name="No quick save available"; break;
+                case SavingGame: label.name="Saving..."; break;
+                case QuickSaveCancelled: label.name="Quick save cancelled"; break;
+                case QuickLoadQueued: label.name="Quick load queued..."; break;
+                case QuickLoadCancelled: label.name="Quick load cancelled"; break;
+                case QuickLoadDeath: label.name="Quick load cancelled on death"; break;
+                case QuickLoadTimeout: label.name="Quick load timed out"; break;
+                default: label.name = "Game saved  \xC2\xB7  Slot " + std::to_string(i+1);
+            }
+            if (!paint_toast(label,scale,save_labels[i],true))
+                kz_log("manual saves: could not draw slot %d confirmation",i+1);
+        }
+        save_labels_ready.store(true,std::memory_order_release);
+    }
+#endif
     for (;;) {
         TrophyNotice n; if (!trophy_wait_notice(n, 3600000)) continue; while (!lines()) Sleep(200);
         Picture p; if (!paint_toast(n, std::max(lines(), 360u) / 1080.f * 1.15f, p)) { kz_log("trophy %d: the pop-up could not be painted", n.id); continue; }
@@ -173,6 +220,31 @@ void trophies_present(Present& p) {
             const double a = t < COME ? 1 - t / COME : t > COME + STAY ? (t - COME - STAY) / LEAVE : 0, away = t < COME ? a * a * a : a * a; // how far it is out
             p.over.push_back({ use(ti), false, (float)(away * ti->w * .6), 0, (float)ti->w, (float)ti->h, 0, 0, 0, 0, 0, 0, (float)std::min(1.0, away * 1.2) }); }
     }
+#ifdef _WIN32
+    static Image* saved_image = nullptr;
+    static u64 saved_at = 0;
+    static u64 notice_duration = 0;
+    static int active_notice = NoManualNotice;
+    if (saved_slot.load() && save_labels_ready.load(std::memory_order_acquire)) {
+        const int slot = saved_slot.exchange(NoManualNotice);
+        active_notice = next_manual_notice(active_notice,slot);
+        if (!active_notice || slot>0) saved_at=0;
+        if (slot>=1 && slot<=save_notice_count && save_labels[slot-1].w) {
+            upload(saved_image,save_labels[slot-1]);
+            // Bound pending messages even when the game stops ticking.
+            notice_duration = slot==SavingGame ? 20000000000ull :
+                slot==QuickLoadQueued ? 5000000000ull : 2000000000ull;
+            saved_at = now;
+        }
+    }
+    if (saved_at && now-saved_at >= notice_duration) saved_at = 0;
+    if (saved_at) {
+        const float scale = page_scale();
+        const float fade = std::clamp(1.f - (float)(notice_duration-(now-saved_at))/350000000.f,0.f,1.f);
+        if (scale>0) p.over.push_back({use(saved_image),true,640.f-saved_image->w/(2*scale),610.f,
+            (float)saved_image->w,(float)saved_image->h,0,0,1280,720,0,0,fade});
+    }
+#endif
     pointer_present(p, now);
 }
 }

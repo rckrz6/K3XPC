@@ -272,6 +272,9 @@ static void show_life(PadState& p) {
 }
 #endif
 bool osk_shown(); // sysutil.cpp
+#if KZ_GAME == 3 && defined(_WIN32)
+bool manual_restore_cover();
+#endif
 HLE(cellPadGetData) { // (port, {s32 length, u16 button[64]}*)
     if (!pad_on) RET(PAD_UNINIT); u32 port = A32(0), o = A32(1); if (port > 6 || !o) RET(PAD_PARAM);
     PadState s; if (!port_read((int)port, s)) { st32(P(o), 0); RET(PAD_NODEV); }
@@ -282,6 +285,14 @@ HLE(cellPadGetData) { // (port, {s32 length, u16 button[64]}*)
     if (osk_shown()) s = {};
 #if KZ_GAME == 3
     if (!port) show_life(s);
+#endif
+#if KZ_GAME == 3 && defined(_WIN32)
+    // Keep START available for pause/cancel while the checkpoint is hidden.
+    if (manual_restore_cover()) {
+        const auto start=s.d1 & 8;
+        s=PadState{};
+        s.d1=(u8)start;
+    }
 #endif
     u16 b[24] = { 0, 0, s.d1, s.d2, s.rx, s.ry, s.lx, s.ly }; auto full = [](int v) { return (u16)(v ? 255 : 0); };
     b[8] = full(s.d1 & 0x20); b[9] = full(s.d1 & 0x80); b[10] = full(s.d1 & 0x10); b[11] = full(s.d1 & 0x40);                  // right, left, up, down
