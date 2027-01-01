@@ -6,6 +6,17 @@ static constexpr u32 probe_disk_capacity = 0x80000, probe_disk_header = 192;
 static PPUFunc *probe_disk_world_tick_a, *probe_disk_world_tick_b;
 static std::atomic<int> probe_index{1};
 static std::string probe_context;
+// Byte 61 was zero-filled in V2. Reserve zero for legacy slots.
+static u8 probe_difficulty_code;
+static constexpr const wchar_t* probe_difficulty_label(unsigned code) {
+    switch (code) {
+        case 1: return L"Recruit";
+        case 2: return L"Trooper";
+        case 3: return L"Veteran";
+        case 4: return L"Elite";
+        default: return L"Difficulty unknown";
+    }
+}
 static std::vector<u8> probe_loaded;
 static std::vector<u8> probe_previous;
 static u32 probe_address;
@@ -53,11 +64,13 @@ static bool probe_disk_read(int index, std::vector<u8>& slot, std::string& conte
         be(slot.data()+40,4)!=slot.size()-probe_disk_header || memcmp(slot.data()+52,"BCUS98234",9) ||
         !probe_disk_snapshot(slot.data()+probe_disk_header,slot.size()-probe_disk_header)) return false;
     context.assign((const char*)slot.data()+64,strnlen((const char*)slot.data()+64,128));
-    return probe_context_ok(context);
+    return slot[61] <= 4 && probe_context_ok(context);
 }
 static bool probe_write(int index,const std::vector<u8>& data) {
     if (index<1 || index>5 || !probe_context_ok(probe_context) || !probe_disk_snapshot(data.data(),data.size())) return false;
+    if (!probe_difficulty_code || probe_difficulty_code > 4) return false;
     std::vector<u8> d(probe_disk_header+data.size());
+    d[61]=probe_difficulty_code;
     memcpy(d.data()+32,"KZMSP002",8); put(d.data()+40,4,data.size()); put(d.data()+44,8,(u64)time(nullptr));
     memcpy(d.data()+52,"BCUS98234",9); memcpy(d.data()+64,probe_context.data(),probe_context.size());
     memcpy(d.data()+probe_disk_header,data.data(),data.size());
@@ -79,6 +92,8 @@ static int probe_pick(int action) {
             time_t ts=(time_t)be(slot.data()+44,8); struct tm local{}; wchar_t stamp[40]={};
             if (!localtime_s(&local,&ts)) wcsftime(stamp,40,L"%Y-%m-%d %H:%M",&local);
             label+=std::wstring(stamp)+L"   "+widen(section.substr(section.find('|')+1));
+            label+=L"   ";
+            label+=probe_difficulty_label(slot[61]);
         } else label+=exists[i]?L"Unreadable":L"Empty";
         rows.push_back(label);
     }
@@ -104,6 +119,15 @@ static bool probe_disk_range(u32 at, u32 n) {
         a = next;
     }
     return true;
+}
+static u8 probe_active_difficulty() {
+    // Mirror the live difficulty getter at 0x7BDDF8 before crosshair overrides.
+    const u32 game=ld32(P(0x15FCF90));
+    if (!probe_disk_range(game,16)) return 0;
+    const u32 settings=ld32(P(game+12));
+    if (!probe_disk_range(settings,16)) return 0;
+    const u32 mode=ld32(P(settings+12));
+    return mode<4 ? static_cast<u8>(mode+1) : 0;
 }
 static bool probe_prepare_capture(u32 manager) {
     probe_address=ld32(P(manager+0x34));

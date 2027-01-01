@@ -777,16 +777,24 @@ static void manual_probe_time(PPUContext& ctx, u8* base) {
                     const auto context=script("return tostring(gGame:GetCurrentLevelID())..'|'..tostring(gGame:GetActiveSectionName())");
                     std::string saved;
                     probe_loaded.clear();
+                    const u8 difficulty=probe_active_difficulty();
+                    kz_log("manual saves: difficulty code %u (0 unknown, 1-4 Recruit to Elite)",(unsigned)difficulty);
                     kz_log("manual saves: current level and section %.160s",context.c_str());
                     if (!probe_context_ok(context)) {
                         kz_log("manual saves: unavailable section identifier");
                         dialog_pick(L"Manual saves",L"Cannot identify the current campaign section. No changes were made.",{L"Return to game"},L"OK",L"Cancel");
+                    } else if (requested==1 && !difficulty) {
+                        dialog_pick(L"Manual saves",L"Cannot read campaign difficulty. Slot left unchanged.",{L"Return to game"},L"OK",L"Cancel");
                     } else if (requested==1 && !probe_prepare_capture(manager)) {
                         kz_log("manual saves: no valid checkpoint to preserve");
-                    } else if (requested==2 && (!probe_disk_read(index,probe_loaded,saved) || saved!=context)) {
-                        kz_log("manual saves: missing, corrupt or different section %.128s",saved.c_str());
-                        dialog_pick(L"Manual saves",L"Load this slot from its original campaign section.",{L"Return to game"},L"OK",L"Cancel");
+                    } else if (requested==2 && !probe_disk_read(index,probe_loaded,saved)) {
+                        dialog_pick(L"Manual saves",L"Slot missing or unreadable.",{L"Return to game"},L"OK",L"Cancel");
+                    } else if (requested==2 && (saved!=context || (probe_loaded[61] && probe_loaded[61]!=difficulty))) {
+                        kz_log("manual saves: slot needs %.128s difficulty code %u",saved.c_str(),(unsigned)probe_loaded[61]);
+                        const auto target=widen(saved)+L"   "+probe_difficulty_label(probe_loaded[61]);
+                        dialog_pick(L"Manual saves",saved!=context ? L"Load from the saved campaign section." : L"Load on the saved difficulty.",{target},L"OK",L"Cancel");
                     } else {
+                        probe_difficulty_code=difficulty;
                         probe_context=context; probe_index=index;
                         manual_probe_since=GetTickCount64(); manual_probe_disk_pending=requested;
                         const auto result=script(requested==1 ? "gGame:CreateSaveGame(); return 'queued'" :
