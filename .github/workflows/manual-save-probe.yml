@@ -1,0 +1,159 @@
+name: K3XPC 1.2.4 manual save engine probe
+on:
+  push:
+    branches: [personal-1.2.4-manual-save-probe]
+permissions:
+  contents: read
+concurrency:
+  group: personal-1.2.4-manual-save-probe
+  cancel-in-progress: true
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 60
+    env:
+      LLVM_VERSION: '19.1.5'
+      VULKAN_VERSION: '1.4.363.0'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Restore LLVM cache
+        id: tools-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ${{ runner.temp }}/llvm-19.1.5
+          key: windows-2022-llvm-19.1.5-nsis-v1
+      - name: Install LLVM on the hosted runner
+        timeout-minutes: 10
+        shell: pwsh
+        run: |
+          $root = $env:RUNNER_TEMP
+          $llvm = Join-Path $root "llvm-$env:LLVM_VERSION"
+          if (!(Test-Path "$llvm/bin/clang-cl.exe")) {
+            $installer = Join-Path $root 'llvm-win64.exe'
+            Write-Host 'Downloading official LLVM Windows x64 installer'
+            curl.exe --fail --location --retry 3 --connect-timeout 20 --max-time 180 -o $installer "https://github.com/llvm/llvm-project/releases/download/llvmorg-$env:LLVM_VERSION/LLVM-$env:LLVM_VERSION-win64.exe"
+            if ($LASTEXITCODE) { throw 'LLVM download failed' }
+            Write-Host 'Installing LLVM silently on the hosted runner'
+            $process = Start-Process -FilePath $installer -ArgumentList @('/S', "/D=$llvm") -Wait -PassThru -WindowStyle Hidden
+            if ($process.ExitCode -ne 0) { throw "LLVM installer exit code $($process.ExitCode)" }
+            Write-Host 'LLVM installation finished'
+          }
+          foreach ($file in @('bin/clang-cl.exe','bin/llvm-lib.exe','bin/llvm-readobj.exe')) {
+            if (!(Test-Path "$llvm/$file")) { throw "Missing LLVM file: $file" }
+          }
+          & "$llvm/bin/clang-cl.exe" --version
+          if ($LASTEXITCODE) { throw 'LLVM executable check failed' }
+          "KZ_LLVM_ROOT=$llvm" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
+      - name: Verify SDL3 bundled in the clean checkout
+        shell: pwsh
+        run: |
+          foreach ($file in @('lib/x64/SDL3.dll','LICENSE.txt')) {
+            if (!(Test-Path "third_party/SDL3/$file")) { throw "Missing vendored SDL3: $file" }
+          }
+          if ((Get-FileHash third_party/SDL3/lib/x64/SDL3.dll).Hash -ne '8696294431be61b2e91ccfc3dda9378f50415f10a961c21dfa25b1a580566dbf') { throw 'Vendored SDL3 hash mismatch' }
+          if (Test-Path third_party/SDL3/include) { throw 'SDL headers should not be checked in' }
+          python tools/package/make_source.py
+          if ($LASTEXITCODE) { throw 'Source package verification failed' }
+      - name: Save tools for subsequent builds
+        if: steps.tools-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ${{ runner.temp }}/llvm-19.1.5
+          key: windows-2022-llvm-19.1.5-nsis-v1
+      - name: Restore Vulkan build SDK cache
+        id: vulkan-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            C:/VulkanSDK/1.4.363.0/Bin/glslc.exe
+            C:/VulkanSDK/1.4.363.0/Bin/*.dll
+            C:/VulkanSDK/1.4.363.0/Include
+            C:/VulkanSDK/1.4.363.0/Lib/vulkan-1.lib
+          key: windows-2022-vulkan-1.4.363.0-build-sdk-v1
+      - name: Install Vulkan SDK on the hosted runner if needed
+        timeout-minutes: 15
+        shell: pwsh
+        run: |
+          $sdk = "C:/VulkanSDK/$env:VULKAN_VERSION"
+          if (!(Test-Path "$sdk/Bin/glslc.exe") -or !(Test-Path "$sdk/Include/vulkan/vulkan.h") -or !(Test-Path "$sdk/Lib/vulkan-1.lib")) {
+            $installer = Join-Path $env:RUNNER_TEMP 'vulkan-sdk.exe'
+            curl.exe --fail --location --retry 3 --connect-timeout 20 --max-time 300 -o $installer "https://sdk.lunarg.com/sdk/download/$env:VULKAN_VERSION/windows/vulkansdk-windows-X64-$env:VULKAN_VERSION.exe"
+            if ($LASTEXITCODE) { throw 'Vulkan SDK download failed' }
+            $process = Start-Process -FilePath $installer -ArgumentList @('--root', $sdk, '--accept-licenses', '--default-answer', '--confirm-command', 'install') -Wait -PassThru
+            if ($process.ExitCode -ne 0) { throw "Vulkan SDK installer exit code $($process.ExitCode)" }
+          }
+          foreach ($file in @('Bin/glslc.exe','Include/vulkan/vulkan.h','Lib/vulkan-1.lib')) {
+            if (!(Test-Path "$sdk/$file")) { throw "Missing Vulkan SDK file: $file" }
+          }
+          & "$sdk/Bin/glslc.exe" --version
+          if ($LASTEXITCODE) { throw 'Vulkan shader compiler check failed' }
+          "VULKAN_SDK=$sdk" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
+      - name: Save Vulkan build SDK for subsequent builds
+        if: steps.vulkan-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            C:/VulkanSDK/1.4.363.0/Bin/glslc.exe
+            C:/VulkanSDK/1.4.363.0/Bin/*.dll
+            C:/VulkanSDK/1.4.363.0/Include
+            C:/VulkanSDK/1.4.363.0/Lib/vulkan-1.lib
+          key: windows-2022-vulkan-1.4.363.0-build-sdk-v1
+      - name: Configure and compile package runtime and mapping tests
+        shell: pwsh
+        run: |
+          $vswhere = Join-Path ([Environment]::GetEnvironmentVariable('ProgramFiles(x86)')) 'Microsoft Visual Studio/Installer/vswhere.exe'
+          $vs = & $vswhere -latest -products '*' -version '[17.0,18.0)' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (!$vs) { throw 'Visual Studio 2022 C++ tools missing' }
+          & "$vs/Common7/Tools/Launch-VsDevShell.ps1" -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
+          $clang = "$env:KZ_LLVM_ROOT/bin/clang-cl.exe"
+          & $clang --version
+          cmake -S . -B build/ci -G Ninja -DCMAKE_BUILD_TYPE=Release "-DCMAKE_CXX_COMPILER=$clang" -DK2XPC_PACKAGE=ON "-DVULKAN_SDK=$env:VULKAN_SDK" -DKZ_PGO_RT=use -DKZ_PGO_GAME=use
+          if ($LASTEXITCODE) { throw 'CMake configure failed' }
+          cmake --build build/ci --target kz2 sdl_pad_tests --parallel 4
+          if ($LASTEXITCODE) { throw 'Build failed' }
+          & ./build/ci/sdl_pad_tests.exe
+          if ($LASTEXITCODE) { throw 'SDL3 mapping tests failed' }
+      - name: Verify copied SDL runtime
+        shell: pwsh
+        run: |
+          if ((Get-FileHash build/ci/SDL3.dll).Hash -ne (Get-FileHash third_party/SDL3/lib/x64/SDL3.dll).Hash) { throw 'Build copied wrong SDL3 runtime' }
+          if ((Get-FileHash build/ci/SDL3-LICENSE.txt).Hash -ne (Get-FileHash third_party/SDL3/LICENSE.txt).Hash) { throw 'Build copied wrong SDL3 license' }
+      - name: Verify SDL3 is not a mandatory runtime import
+        shell: pwsh
+        run: |
+          $dependencies = & "$env:KZ_LLVM_ROOT/bin/llvm-readobj.exe" --coff-imports build/ci/K3XPC.exe | Out-String
+          if ($LASTEXITCODE) { throw 'Import inspection failed' }
+          if ($dependencies -match '(?i)Name:\s*SDL3\.dll') { throw 'SDL3 incorrectly linked as a mandatory import' }
+          $dependencies
+      - name: Verify SDL3 runtime exports
+        shell: pwsh
+        run: |
+          $exports = & "$env:KZ_LLVM_ROOT/bin/llvm-readobj.exe" --coff-exports build/ci/SDL3.dll | Out-String
+          if ($LASTEXITCODE) { throw 'SDL3 preview export inspection failed' }
+          foreach ($symbol in @('SDL_Init','SDL_Quit','SDL_SetHintWithPriority','SDL_SetGamepadEventsEnabled','SDL_SetJoystickEventsEnabled','SDL_UpdateGamepads','SDL_GetGamepads','SDL_GetRealGamepadTypeForID','SDL_OpenGamepad','SDL_CloseGamepad','SDL_GamepadConnected','SDL_GetGamepadButton','SDL_GetGamepadAxis','SDL_RumbleGamepad','SDL_free','SDL_GetGamepadButtonLabel','SDL_GamepadHasSensor','SDL_SetGamepadSensorEnabled','SDL_GetGamepadSensorData')) {
+            if ($exports -notmatch ('(?m)^\s*Name:\s*' + [regex]::Escape($symbol) + '\s*$')) { throw "SDL3 preview missing export $symbol" }
+          }
+      - name: Prepare isolated manual save probe
+        shell: pwsh
+        run: |
+          $out = 'build/manual-save-probe'
+          New-Item -ItemType Directory -Path "$out/sdk/lib" -Force | Out-Null
+          Copy-Item build/ci/K3XPC.exe,build/ci/SDL3.dll,build/ci/SDL3-LICENSE.txt -Destination $out
+          Copy-Item build/ci/K3XPC.lib -Destination "$out/sdk/lib/K3XPC.lib"
+          if ((Get-FileHash "$out/SDL3.dll").Hash -ne (Get-FileHash third_party/SDL3/lib/x64/SDL3.dll).Hash) { throw 'SDL runtime mismatch' }
+          if ((Get-FileHash "$out/sdk/lib/K3XPC.lib").Hash -ne (Get-FileHash build/ci/K3XPC.lib).Hash) { throw 'Import library mismatch' }
+          Copy-Item tools/package/Start-ManualSaveProbe.ps1 -Destination $out
+          Copy-Item docs/MANUAL_SAVE_PROBE.md -Destination $out
+          Get-ChildItem -Recurse -File $out | Select-Object FullName,Length
+      - name: Upload isolated manual save probe
+        uses: actions/upload-artifact@v4
+        with:
+          name: K3XPC-1.2.4-manual-save-probe
+          path: build/manual-save-probe/
+          if-no-files-found: error
+          retention-days: 7

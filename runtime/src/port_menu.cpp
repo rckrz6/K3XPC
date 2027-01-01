@@ -18,6 +18,8 @@
 #include <algorithm>
 #include "port_text.h"
 #include "services.h"
+#include "dialogs.h"
+#include "game_build.h"
 #include "trophy.h"
 #include "trophy_rows.h"
 #include <atomic>
@@ -419,9 +421,65 @@ static bool k3_quit(std::string& s, const char* script, const char* cls, const s
     return replace_once(s, after, after + k3_quit_items(script, cls)) && (s.find(k3_ask) != s.npos || replace_once(s, data, "\t" + k3_ask + nl + data))
         && replace_once(s, on, k3_lang_function() + k3_quit_script(script) + on + "PortShow(\"ltm_port_quit\", PortLang())" + nl);
 }
+// Temporary save-engine experiment. Never enable it against an ordinary play profile.
+// No custom slot is advertised as saved: the native request may update the engine's checkpoint.
+static bool manual_probe_enabled() {
+#ifdef _WIN32
+    static const bool enabled = [] {
+        const char* e = getenv("KZ_MANUAL_SAVE_PROBE");
+        if (KZ_GAME != 3 || !e || strcmp(e, "1")) return false;
+        std::error_code ec;
+        const auto actual = std::filesystem::weakly_canonical(fs_user_root(), ec);
+        if (ec) return false;
+        const auto expected = std::filesystem::weakly_canonical(game_install_root() / "manual-save-probe-userdata", ec);
+        return !ec && actual == expected && actual.filename() == "manual-save-probe-userdata";
+    }();
+    return enabled;
+#else
+    return false;
+#endif
+}
+static bool manual_probe_installed = false;
+static std::atomic<int> manual_probe_request{0};
+static std::atomic<u32> manual_probe_world{0};
+static std::atomic<u64> manual_probe_since{0};
+#if KZ_GAME == 3
+bool kz3_split(), kz3_cut_scene(), kz3_death_camera(), kz3_mouse_for_view(), kz3_in_game();
+u32 kz3_player(), kz3_soldier();
+u64 fs_archive_quiet_ms();
+static u32 manual_probe_game() { return ld32(P(0x141C030)); }
+static bool manual_probe_solo(PPUContext& ctx) {
+    if (!manual_probe_installed || in_match || film_state != FILM_NONE || kz3_film_on() || kz3_cut_scene() || kz3_death_camera()) return false;
+    const u32 world = manual_probe_game(), profile = ld32(P(0x15FCF80 + 0x778));
+    if (!world || !profile || !guest_mapped(profile + 0x104) || !guest_mapped(world + 0x124)) return false;
+    // The game's own IsCampaign binding returns mode == 1; its separate IsCoopGame
+    // binding asks the current game-mode object (not just the split-screen flag).
+    if (ld32(P(profile + 0x104)) != 1 || kz3_split()) return false;
+    const u32 mode = ld32(P(world + 0x124));
+    if (!mode || !guest_mapped(mode)) return false;
+    const u32 table = ld32(P(mode));
+    if (!table || !guest_mapped(table + 0x14)) return false;
+    const u32 op = ld32(P(table + 0x14));
+    if (!op || !guest_mapped(op + 4)) return false;
+    const u32 code = ld32(P(op));
+    if (code < kz_text_begin || code >= kz_text_end || (code & 3) || !kz_func_table[(code - kz_text_begin) / 4]) return false;
+    PPUContext c = ctx;
+    GuestFrame frame(c, 0x200);
+    return guest_fn(c, op, mode) == 0;
+}
+#else
+static u32 manual_probe_game() { return 0; }
+static bool manual_probe_solo(PPUContext&) { return false; }
+#endif
 static bool k3_campaign_pause(std::string& s) { // The game quits when its fade is over (FadeDone). Closing the menu before that, with circle or START, left the game going with its sound faded: not while it fades
-    return k3_quit(s, "optionsscript", "campoptions", "<listitem class=\"campoptions\" label=\"@key{menu_quit}\" value=\"OnQuitClose\" onaccept=\"script(optionsscript,OpenDialog)\" />" + nl, "")
-        && replace_once(s, "oncancel=\"quit()\"", "oncancel=\"script(optionsscript, BackToGame)\"") && replace_once(s, "function BackToGame()" + nl, "function BackToGame()" + nl + "if (gCheckForFadeComplete) then" + nl + "return" + nl + "end" + nl);
+    const std::string quit = "<listitem class=\"campoptions\" label=\"@key{menu_quit}\" value=\"OnQuitClose\" onaccept=\"script(optionsscript,OpenDialog)\" />" + nl;
+    if (!(k3_quit(s, "optionsscript", "campoptions", quit, "")
+        && replace_once(s, "oncancel=\"quit()\"", "oncancel=\"script(optionsscript, BackToGame)\"") && replace_once(s, "function BackToGame()" + nl, "function BackToGame()" + nl + "if (gCheckForFadeComplete) then" + nl + "return" + nl + "end" + nl))) return false;
+    if (!manual_probe_enabled()) return true;
+    const std::string on = "\t\tfunction OnPageOn()" + nl;
+    return replace_once(s, quit, "<listitem class=\"campoptions\" id=\"ltm_port_manual_probe\" label=\"MANUAL SAVES (TEST)\" visible=\"false\" onaccept=\"script(optionsscript, PortManualProbe)\"/>" + nl + quit)
+        && replace_once(s, on, "function PortManualProbe()" + nl + "if ceTrace(\"PORTjchoose\") == \"1\" then BackToGame() end" + nl + "end" + nl + on
+            + "gRoot:GetTag(\"ltm_port_manual_probe\"):SetVisible(ceTrace(\"PORTjvisible\") == \"1\")" + nl);
 }
 static bool k3_match_pause(std::string& s) { // PC SETTINGS above QUIT, as the game's own settings stand there
     const std::string quit = "<listitem class=\"wide\" label=\"@key{menu_quit}\" onaccept=\"script(dialogquitscript,Quit)\"/>" + nl;
@@ -573,6 +631,20 @@ static void trace_call(PPUContext& ctx, u8* base) { // "PORTK5": row 5 of the co
     auto call = [&](u32 f) { kz_func_table[(f - kz_text_begin) / 4](ctx, base); }; const u64 state = ctx.r[3]; ctx.r[4] = 1; ctx.r[5] = 0; call(to_string); // lua_tolstring(L, 1, nullptr)
     u32 s = (u32)ctx.r[3]; const char* t = s ? (const char*)P(s) : ""; if (strncmp(t, "PORT", 4)) { ctx.r[3] = 0; return; } std::string text;
     switch (t[4]) {
+    case 'j': { // Experimental test only; no normal checkpoint menu or save path is redirected.
+        if (!manual_probe_solo(ctx)) break;
+        if (!strcmp(t + 5, "visible")) { text = "1"; break; }
+        if (strcmp(t + 5, "choose") || manual_probe_request.load()) break;
+        const int choice = dialog_pick(L"Manual saves - engine test",
+            L"Test profile only. Its native checkpoint may change.",
+            {L"Request native save", L"Request native restore"}, L"Run test", L"Cancel");
+        if (choice >= 0 && choice <= 1 && manual_probe_solo(ctx)) {
+            manual_probe_world = manual_probe_game(); manual_probe_since = GetTickCount64();
+            manual_probe_request = choice + 1; text = "1";
+            kz_log("manual save probe: %s queued; waits for active gameplay", choice ? "restore" : "save");
+        }
+        break;
+    }
     case 'p': text = std::string("ltm_port_") + pc_page + "_"; pc_page = "disp"; break; // PC SETTINGS opens, or comes back: the entry of the page that was open
     case 'm': in_match = t[5] == '1'; if (!in_match) trophy_rows_prepare(); /* the icons get ready behind the menu */ ctx.r[3] = 0; return; // the main menu, or the pages of a match (in_match, port_settings.h)
     case 'g': if (cheats_playing()) text = "1"; break; // CHEATS: is it opened from a level
@@ -613,6 +685,66 @@ static void hook_trace(u32 entry, u32 name, u32 stub) { // entry: {name, descrip
     const u32 slot = stub + 4; if (ld32(P(entry)) != name || strcmp((char*)P(name), "ceTrace") || ld32(P(stub)) != 0x38600000 || ld32(P(slot)) != 0x4E800020 || kz_func_table[(slot - kz_text_begin) / 4]) { kz_log("port menu: not the expected executable, the menu cannot change settings"); return; }
     u32 toc = ld32(P(ld32(P(entry + 4)) + 4)); kz_func_table[(slot - kz_text_begin) / 4] = trace_call; st32(P(stub), slot); st32(P(stub + 4), toc); st32(P(entry + 4), stub); // the stub's own words, which nothing executes, serve as the descriptor
 }
+#if KZ_GAME == 3
+// Use only the two fixed calls, on the level scripting thread, not the pause-menu Lua state.
+// The existing development hook uses the same empty-stack sequence for calling Lua.
+static PPUFunc* manual_probe_time_orig;
+static void manual_probe_time(PPUContext& ctx, u8* base) {
+    static thread_local bool inside = false;
+    const int requested = manual_probe_request.load();
+    const u32 state = (u32)ctx.r[3], top = state + 8, bottom = state + 12;
+    if (!inside && requested) {
+        if (GetTickCount64() - manual_probe_since.load() > 5000 || manual_probe_world.load() != manual_probe_game()) {
+            manual_probe_request = 0;
+            kz_log("manual save probe: cancelled (no safe gameplay tick or level changed)");
+        } else if (kz3_in_game() && kz3_mouse_for_view() && manual_probe_solo(ctx)
+            && kz3_player() && kz3_soldier() && fs_archive_quiet_ms() > 1000
+            && guest_mapped(top) && guest_mapped(bottom) && ld32(P(top)) == ld32(P(bottom))) {
+            if (manual_probe_request.exchange(0) == requested) {
+                inside = true;
+                const char* source = requested == 1
+                    ? "if gGame == nil then return 'rejected: no game' end; local c = gGame:IsCampaign(); local o = gGame:IsCoopGame(); if not (c == true or c == 1) or not (o == false or o == 0) then return 'rejected: not solo campaign' end; gGame:CreateSaveGame(); return 'native save requested'"
+                    : "if gGame == nil then return 'rejected: no game' end; local c = gGame:IsCampaign(); local o = gGame:IsCoopGame(); if not (c == true or c == 1) or not (o == false or o == 0) then return 'rejected: not solo campaign' end; gGame:LoadSaveGame(); return 'native restore requested'";
+                PPUContext c = ctx;
+                GuestFrame frame(c, 0x200);
+                auto call = [&](u32 f) { kz_func_table[(f - kz_text_begin) / 4](c, base); };
+                static const u32 at = svc_alloc(1024, 16);
+                snprintf((char*)P(at), 1024, "%s", source);
+                c.r[3] = state; c.r[4] = at; call(0xAA484);
+                c.r[3] = state; call(0xBE63C); // loadstring
+                if ((u32)c.r[3] == 1) {
+                    const u32 b = ld32(P(bottom)), t8 = ld32(P(top)) - 8;
+                    st32(P(b), ld32(P(t8))); st32(P(b + 4), ld32(P(t8 + 4))); st32(P(top), b + 8);
+                    c.r[3] = state; call(0xBF044); // pcall
+                }
+                c.r[3] = state; c.r[4] = (u64)(s64)-1; c.r[5] = 0; call(0xAA06C);
+                const u32 result = (u32)c.r[3];
+                kz_log("manual save probe: Lua result: %s (not proof of a completed save)", result ? (const char*)P(result) : "(nothing)");
+                st32(P(top), ld32(P(bottom)));
+                inside = false;
+            }
+        }
+    }
+    manual_probe_time_orig(ctx, base);
+}
+static void manual_probe_init() {
+    if (!manual_probe_enabled()) return;
+    // Check the method registrations, not just a version name. Never install on an unknown EBOOT.
+    if (ld32(P(0x142B9D0 + 12)) != 0x1389B00 || ld32(P(0x1389B00)) != 0x869624 ||
+        ld32(P(0x142BA00 + 12)) != 0x1389B10 || ld32(P(0x1389B10)) != 0x869688 ||
+        ld32(P(0x142BDD8 + 12)) != 0x1389C28 || ld32(P(0x142BE50 + 12)) != 0x1389C68) {
+        kz_log("manual save probe: unsupported executable"); return;
+    }
+    for (u32 f : {0x873280u, 0xAA484u, 0xBE63Cu, 0xBF044u, 0xAA06Cu}) {
+        if (f < kz_text_begin || f >= kz_text_end || !kz_func_table[(f - kz_text_begin) / 4]) {
+            kz_log("manual save probe: missing scripting function"); return;
+        }
+    }
+    PPUFunc*& f = kz_func_table[(0x873280 - kz_text_begin) / 4];
+    manual_probe_time_orig = f; f = manual_probe_time; manual_probe_installed = true;
+    kz_log("manual save probe: enabled for isolated userdata only");
+}
+#endif
 #ifndef K3XPC_GUI // not in the package's exe
 // Tests only, KZ_LUA_LIVE=FILE: a line of script put into FILE runs inside the level's script (which asks GetGameTime every update), and the log gets what it returns. build/lua.py.
 // Addresses of Killzone 3 1.14: the base library's table at E7E168 names loadstring and pcall, the one at ED614C GetGameTime.
@@ -640,6 +772,9 @@ static void game_time(PPUContext& ctx, u8* base) {
 void port_menu_init() {
 #ifndef K3XPC_GUI
     if (getenv("KZ_LUA_LIVE")) { PPUFunc*& f = kz_func_table[(0x873280 - kz_text_begin) / 4]; game_time_orig = f; f = game_time; }
+#endif
+#if KZ_GAME == 3
+    manual_probe_init();
 #endif
     port_menu_overlay(fs_disc_root() / "PS3_GAME" / "USRDIR" / "data_ps3.psarc"); // now: the patches it takes over are hidden before the game lists them
     if (KZ_GAME == 3) { hook_trace(0xE7DB60, 0xE7DA78, 0x9F6B4); return; } // 1.14: print and write share ceTrace's function; only ceTrace's entry gets the new descriptor
