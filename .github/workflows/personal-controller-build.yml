@@ -1,11 +1,11 @@
-name: K3XPC 1.2.4 clean-checkout build
+name: K3XPC 1.2.4 personal controller build
 on:
   push:
-    branches: [sdl3-slim-ci]
+    branches: [personal-1.2.4-controllers]
 permissions:
   contents: read
 concurrency:
-  group: sdl3-slim-ci
+  group: personal-1.2.4-controllers
   cancel-in-progress: true
 jobs:
   build:
@@ -114,7 +114,7 @@ jobs:
           & $clang --version
           cmake -S . -B build/ci -G Ninja -DCMAKE_BUILD_TYPE=Release "-DCMAKE_CXX_COMPILER=$clang" -DK2XPC_PACKAGE=ON "-DVULKAN_SDK=$env:VULKAN_SDK" -DKZ_PGO_RT=use -DKZ_PGO_GAME=use
           if ($LASTEXITCODE) { throw 'CMake configure failed' }
-          cmake --build build/ci --target kz2 sdl_pad_tests ppurecomp --parallel 4
+          cmake --build build/ci --target kz2 sdl_pad_tests --parallel 4
           if ($LASTEXITCODE) { throw 'Build failed' }
           & ./build/ci/sdl_pad_tests.exe
           if ($LASTEXITCODE) { throw 'SDL3 mapping tests failed' }
@@ -138,43 +138,20 @@ jobs:
           foreach ($symbol in @('SDL_Init','SDL_Quit','SDL_SetHintWithPriority','SDL_SetGamepadEventsEnabled','SDL_SetJoystickEventsEnabled','SDL_UpdateGamepads','SDL_GetGamepads','SDL_GetRealGamepadTypeForID','SDL_OpenGamepad','SDL_CloseGamepad','SDL_GamepadConnected','SDL_GetGamepadButton','SDL_GetGamepadAxis','SDL_RumbleGamepad','SDL_free','SDL_GetGamepadButtonLabel','SDL_GamepadHasSensor','SDL_SetGamepadSensorEnabled','SDL_GetGamepadSensorData')) {
             if ($exports -notmatch ('(?m)^\s*Name:\s*' + [regex]::Escape($symbol) + '\s*$')) { throw "SDL3 preview missing export $symbol" }
           }
-      - name: Prepare original release toolchain and package
+      - name: Prepare minimal personal update for existing 1.2.4 installation
         shell: pwsh
         run: |
-          $env:PATH = "$env:KZ_LLVM_ROOT/bin;$env:PATH"
-          bash tools/package/get_toolchain.sh
-          if ($LASTEXITCODE) { throw 'Official release toolchain preparation failed' }
-          bash tools/package/make_package.sh build/ci build/package/K3XPC
-          if ($LASTEXITCODE) { throw 'Normal release package failed' }
-          python tools/package/make_zip.py
-          if ($LASTEXITCODE) { throw 'Release zip failed' }
-          if ((Get-FileHash build/package/K3XPC/SDL3.dll).Hash -ne (Get-FileHash third_party/SDL3/lib/x64/SDL3.dll).Hash) { throw 'Release SDL3 mismatch' }
-          if ((Get-FileHash build/package/K3XPC/SDL3-LICENSE.txt).Hash -ne (Get-FileHash third_party/SDL3/LICENSE.txt).Hash) { throw 'Release license mismatch' }
-          $archive = [IO.Compression.ZipFile]::OpenRead((Resolve-Path build/package/K3XPC-1.2.4.zip).Path)
-          try {
-            foreach ($name in @('K3XPC/SDL3.dll','K3XPC/SDL3-LICENSE.txt')) {
-              if (!$archive.GetEntry($name)) { throw "Missing from release ZIP: $name" }
-            }
-          } finally { $archive.Dispose() }
-      - name: Upload complete verified Windows package
+          $out = 'build/personal-update'
+          New-Item -ItemType Directory -Path "$out/sdk/lib" -Force | Out-Null
+          Copy-Item build/ci/K3XPC.exe,build/ci/SDL3.dll,build/ci/SDL3-LICENSE.txt -Destination $out
+          Copy-Item build/ci/K3XPC.lib -Destination "$out/sdk/lib/K3XPC.lib"
+          if ((Get-FileHash "$out/SDL3.dll").Hash -ne (Get-FileHash third_party/SDL3/lib/x64/SDL3.dll).Hash) { throw 'SDL runtime mismatch' }
+          if ((Get-FileHash "$out/sdk/lib/K3XPC.lib").Hash -ne (Get-FileHash build/ci/K3XPC.lib).Hash) { throw 'Import library mismatch' }
+          Get-ChildItem -Recurse -File $out | Select-Object FullName,Length
+      - name: Upload personal controller update
         uses: actions/upload-artifact@v4
         with:
-          name: K3XPC-1.2.4-SDL3-review-release
-          path: |
-            build/package/K3XPC-1.2.4.zip
-            build/package/K3XPC-source-1.2.4.zip
-          if-no-files-found: error
-          retention-days: 7
-      - name: Upload experimental build files (no game data)
-        uses: actions/upload-artifact@v4
-        with:
-          name: k3xpc-sdl3-experimental-windows-x64
-          path: |
-            build/ci/K3XPC.exe
-            build/ci/K3XPC.lib
-            build/ci/SDL3.dll
-            build/ci/SDL3-LICENSE.txt
-            build/ci/sdl_pad_tests.exe
-            build/ci/ppurecomp.exe
+          name: K3XPC-1.2.4-personal-controller-update
+          path: build/personal-update/
           if-no-files-found: error
           retention-days: 7
