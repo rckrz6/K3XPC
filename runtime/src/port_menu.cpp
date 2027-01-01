@@ -76,7 +76,7 @@ struct Inflate {
     }
 };
 }
-static u64 be(const u8* p, int n) { u64 v = 0; while (n--) v = v << 8 | *p++; return v; }
+static constexpr u64 be(const u8* p, int n) { u64 v = 0; while (n--) v = v << 8 | *p++; return v; }
 static void put(u8* p, int n, u64 v) { while (n--) { p[n] = (u8)v; v >>= 8; } }
 
 // ---- the page
@@ -1025,9 +1025,14 @@ static void hook_trace(u32 entry, u32 name, u32 stub) { // entry: {name, descrip
 // For F8 only, prefer a short lull, then defer to the live readiness gates.
 // Never bypass the manager, player, world, script stack or slot checks.
 static constexpr bool manual_archive_ready(int request,u64 elapsed,u64 quiet) {
-    return request==quick_load_request ? (quiet>=250 || elapsed>=1000) : quiet>1000;
+    // The second dispatch follows a successful live snapshot check. Background
+    // reads alone must not strand a validated reload. All gameplay gates remain.
+    return (request==quick_load_request || request==stream_checked_request)
+        ? (quiet>=250 || elapsed>=1000) : quiet>1000;
 }
 static_assert(manual_archive_ready(quick_load_request,1000,0));
+static_assert(manual_archive_ready(stream_checked_request,1000,0));
+static_assert(!manual_archive_ready(stream_checked_request,999,249));
 static_assert(!manual_archive_ready(quick_load_request,999,249));
 static_assert(!manual_archive_ready(quick_save_request,2000,250));
 static PPUFunc* manual_probe_time_orig;
@@ -1199,7 +1204,7 @@ static void manual_probe_time(PPUContext& ctx, u8* base) {
                         manual_leave_play(false);
                     } else if (arriving && !checked_stream && saved!=context &&
                                context=="SP_Mission_13|Section_City_Blocks" &&
-                               saved=="SP_Mission_13|Section_Courtyard_Battle" &&
+                               saved==probe_courtyard &&
                                difficulty==probe_loaded[61] && (streaming || probe_courtyard_pair(manager))) {
                         const auto result=streaming ? std::string("waiting") :
                             script("gGame:LoadSection('Section_Courtyard_Battle',nil,nil); return 'waiting'");
@@ -1233,15 +1238,16 @@ static void manual_probe_time(PPUContext& ctx, u8* base) {
                                 rsx::show_manual_notice(rsx::LoadCancelled);
                             }
                         }
-                    } else if ((streaming || checked_stream) &&
+                    } else if ((streaming || checked_stream ||
+                                (requested==2 && saved==probe_courtyard && !probe_can_restore(manager))) &&
                                (script("return gGame:IsActiveSection('Section_Courtyard_Battle') and 'yes' or 'no'")!="yes" ||
                                 world!=manual_probe_game() || !manual_probe_solo(ctx) || !probe_manager_idle(manager))) {
                         kz_log("manual saves: streaming destination not confirmed");
                         rsx::show_manual_notice(rsx::LoadCancelled);
-                    } else if (streaming && !probe_can_restore(manager) && probe_courtyard_pair(manager) &&
-                               probe_prepare_capture(manager)) {
-                        // A section can be active before its checkpoint is refreshed.
-                        // Verify the live snapshot, preserving the old checkpoint and all disk slots.
+                    } else if (requested==2 && !checked_stream && saved==context && saved==probe_courtyard &&
+                               !probe_can_restore(manager) && probe_courtyard_pair(manager) && probe_prepare_capture(manager)) {
+                        // A same-section reload (including F8) still has the original
+                        // City Blocks checkpoint. Recheck the live snapshot every time.
                         kz_log("manual saves: validating streamed Courtyard Battle in memory");
                         probe_index=stream_check_index;
                         manual_probe_since=GetTickCount64();

@@ -130,7 +130,10 @@ does not establish where a file came from.
 ## Review checklist
 
 - Save in Courtyard Battle after entering from City Blocks. Restart, load
-  the save and verify location and objectives. Repeat from City Blocks with F8.
+  the save and verify location and objectives. Without reaching another
+  checkpoint, save to an empty slot, reload it, then quicksave, move and
+  quickload. Check that Restart Last Checkpoint uses the native checkpoint.
+  Repeat from City Blocks with F8.
 - Test Quick Load while moving through a streaming area and after revival.
 
 - Save in two different slots. Cancel an overwrite and a deletion, then

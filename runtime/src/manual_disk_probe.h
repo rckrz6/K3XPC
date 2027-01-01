@@ -73,7 +73,7 @@ static bool probe_disk_small_file(const std::filesystem::path& p, std::vector<u8
 }
 // BCUS98234 1.14. The second word varies across campaign sections.
 // Validate the embedded settings block before trusting any launch fields.
-static bool probe_disk_snapshot(const u8* d, size_t n) {
+static constexpr bool probe_disk_snapshot(const u8* d, size_t n) {
     if (!d || n < 64+4+136 || n > probe_disk_capacity || be(d,4)!=0xBC) return false;
     const auto* launch=d+64;
     const auto level=be(launch+80,2);
@@ -97,6 +97,43 @@ static constexpr int probe_section_offset(const u8* d) {
         if (unsigned(d[8+i])!=unsigned(d[8])+i) return -1;
     return int(count)-1;
 }
+// City Blocks is still the native checkpoint after node 5 streams Courtyard
+// Battle. Compare the actual snapshot pair, independent of the last load slot.
+static constexpr std::string_view probe_courtyard="SP_Mission_13|Section_Courtyard_Battle";
+static constexpr bool probe_courtyard_snapshots(const u8* seed,size_t seed_n,
+                                                const u8* live,size_t live_n) {
+    return probe_disk_snapshot(seed,seed_n) && probe_disk_snapshot(live,live_n) &&
+        probe_section_offset(seed)==0 && seed[5]==4 &&
+        probe_section_offset(live)==1 && live[8]==4 && live[5]==5 &&
+        seed[64+76]==5 && live[64+76]==5 &&
+        be(seed+64+80,2)==202 && be(live+64+80,2)==202;
+}
+static constexpr bool probe_stream_capture_allowed(std::string_view context,unsigned expected,
+                                                    unsigned actual,const u8* seed,size_t seed_n,
+                                                    const u8* live,size_t live_n) {
+    return context==probe_courtyard && expected>=1 && expected<=4 && expected==actual &&
+        probe_courtyard_snapshots(seed,seed_n,live,live_n);
+}
+// Regression coverage for the native header layout seen in slots 2 and 4.
+static_assert([] {
+    u8 seed[204]={}, live[204]={};
+    seed[3]=live[3]=0xbc;
+    seed[5]=seed[6]=seed[8]=seed[141]=4;
+    seed[7]=1;
+    live[5]=live[6]=live[9]=live[141]=5;
+    live[7]=2; live[8]=4;
+    seed[67]=live[67]=136; seed[69]=live[69]=0xbc; seed[70]=live[70]=0xff;
+    seed[140]=live[140]=5; seed[145]=live[145]=202;
+    const auto allowed=[&] { return probe_stream_capture_allowed(probe_courtyard,1,1,seed,sizeof seed,live,sizeof live); };
+    if (!allowed() || probe_courtyard_snapshots(live,sizeof live,seed,sizeof seed) ||
+        probe_courtyard_snapshots(seed,sizeof seed,live,203) ||
+        probe_stream_capture_allowed(probe_courtyard,1,2,seed,sizeof seed,live,sizeof live) ||
+        probe_stream_capture_allowed("SP_Mission_13|Section_City_Blocks",1,1,seed,sizeof seed,live,sizeof live)) return false;
+    live[8]=3; if (allowed()) return false;
+    live[8]=4; live[145]=201; if (allowed()) return false;
+    live[145]=202; live[140]=6; if (allowed()) return false;
+    live[140]=5; live[141]=4; return !allowed();
+}());
 // A fresh Mission Select checkpoint may only list the destination.
 // The caller already checked the exact live mission, section and difficulty.
 // Keep the stricter comparison for save capture.
@@ -633,15 +670,11 @@ static bool probe_unmodified(u32 m) {
 // The saved section name is never interpolated into executable script.
 static bool probe_courtyard_pair(u32 manager) {
     const u32 at=ld32(P(manager+0x34)), n=ld32(P(manager+0x38));
-    if (probe_target_context!="SP_Mission_13|Section_Courtyard_Battle" ||
-        probe_loaded!=probe_target || !probe_launch_ok(probe_loaded) ||
-        !probe_disk_range(at,probe_disk_capacity) || !probe_disk_snapshot(P(at),n)) return false;
-    const u8* src=P(at);
-    const u8* dst=probe_loaded.data()+probe_disk_header;
-    return probe_section_offset(src)==0 && src[5]==4 && probe_section_offset(dst)==1 &&
-        dst[8]==4 && dst[5]==5 && src[64+76]==5 && dst[64+76]==5 &&
-        be(src+64+80,2)==202 && be(dst+64+80,2)==202 &&
-        probe_active_difficulty()==probe_loaded[61];
+    return probe_target_context==probe_courtyard && probe_loaded==probe_target &&
+        probe_launch_ok(probe_loaded) && probe_disk_range(at,probe_disk_capacity) &&
+        probe_active_difficulty()==probe_loaded[61] &&
+        probe_courtyard_snapshots(P(at),n,probe_loaded.data()+probe_disk_header,
+                                   probe_loaded.size()-probe_disk_header);
 }
 static bool probe_stream_seed_intact(u32 world) {
     const u32 m=world+0x17C;
@@ -738,7 +771,17 @@ static void probe_finish_capture(PPUContext& ctx,u32 world,bool dispatch,bool up
         probe_restore_compatible(probe_loaded.data()+probe_disk_header,probe_loaded.size()-probe_disk_header,P(at),n);
     if (checking) kz_log("manual saves: streamed snapshot bytes %u active %u count %u compatible %d",
         n,n>=8 ? unsigned(P(at)[5]):0u,n>=8 ? unsigned(P(at)[7]):0u,int(verified));
-    else if (probe_matches_checkpoint(P(at),n,probe_previous.data(),old_n)) data.assign(P(at),P(at)+n);
+    else if (probe_matches_checkpoint(P(at),n,probe_previous.data(),old_n)) {
+        data.assign(P(at),P(at)+n);
+    } else if (probe_stream_capture_allowed(probe_context,probe_difficulty_code,probe_active_difficulty(),
+                                             probe_previous.data(),old_n,P(at),n)) {
+        data.assign(P(at),P(at)+n);
+        kz_log("manual saves: accepted Courtyard capture against preserved City Blocks checkpoint");
+    } else {
+        kz_log("manual saves: capture header rejected, checkpoint active %u count %u, snapshot valid %d active %u count %u",
+            unsigned(probe_previous[5]),unsigned(probe_previous[7]),int(probe_disk_snapshot(P(at),n)),
+            n>=8 ? unsigned(P(at)[5]):0u,n>=8 ? unsigned(P(at)[7]):0u);
+    }
     memcpy(P(at),probe_previous.data(),old_n);
     st32(P(m+0x38),old_n);
     // A callback may change modes. Restore the checkpoint before checking
@@ -761,6 +804,7 @@ static void probe_finish_capture(PPUContext& ctx,u32 world,bool dispatch,bool up
         return;
     }
     const bool ok=!data.empty() && probe_write(index,data);
+    if (!ok && !data.empty()) kz_log("manual saves: slot %d write failed after capture validation",index);
     rsx::show_manual_notice(ok ? (index==quick_slot ? rsx::QuickSaveComplete : index) : rsx::SaveFailed);
     kz_log("manual saves: slot %d %s, %u bytes, %s, previous checkpoint buffer restored",
         index,ok?"written":"capture failed",n,probe_context.c_str());
