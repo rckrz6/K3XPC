@@ -672,7 +672,6 @@ static bool k3_campaign_pause(std::string& s) { // The game quits when its fade 
     if (!manual_probe_installed) return true;
     const std::string on = "\t\tfunction OnPageOn()" + nl;
     const std::string items=R"gum(<listitem class="campoptions" id="ltm_port_manual" label="MANUAL SAVES (BETA)" visible="false" onaccept="script(optionsscript, PortManual)"/>
-<listitem class="campoptions" id="ltm_port_cancel" label="CANCEL MANUAL LOAD" visible="false" onaccept="script(optionsscript, PortCancelLoad)"/>
 )gum";
     const std::string dialog=R"gum(<dialog id="dlg_port_manual" label="MANUAL SAVES (BETA)" default-focus="manual_save" cancelable="true">
     <dialogoption id="manual_save" label="SAVE GAME" value="save"/>
@@ -692,16 +691,11 @@ function PortManualClose(e)
         PortSlots(op)
     end
 end
-function PortCancelLoad()
-    ceTrace("PORTjcancel")
-    BackToGame()
-end
 )lua";
     const std::string init=R"lua(local visible = ceTrace("PORTjvisible") == "1"
 local waiting = ceTrace("PORTjwaiting") == "1"
 gRoot:GetTag("ltm_port_manual"):SetVisible(visible and not waiting)
 gRoot:GetTag("ltm_port_manual"):SetEnabled(ceTrace("PORTjallowed") == "1")
-gRoot:GetTag("ltm_port_cancel"):SetVisible(visible and waiting)
 )lua";
     const bool added=replace_once(s,quit,items+quit) && replace_once(s,on,manual_slot_script(false)+actions+on+init)
         && replace_once(s,k3_ask,manual_dialogs+dialog+k3_ask);
@@ -730,6 +724,7 @@ if ceTrace("PORTjlaunch") == "1" then
     local data = gRoot:GetTag("levels")
     local level = 0 + ceTrace("PORTjlevel")
     local node = 0 + ceTrace("PORTjnode")
+    local offset = 0 + ceTrace("PORTjoffset")
     local code = 0 + ceTrace("PORTjdifficulty")
     local path = "campaign/chapter[1]/level"
     local count = 0 + data:GetData(path.."/count()")
@@ -741,7 +736,16 @@ if ceTrace("PORTjlaunch") == "1" then
             for j = 1, nodes do
                 local item = row.."/node["..j.."]"
                 if (0 + data:GetData(item.."/id/text()") == node and data:GetData(item.."/mode[1]/unlocked/text()") == "true") then
-                    first = ix
+                    if (j + offset <= nodes) then
+                        local target = row.."/node["..(j + offset).."]"
+                        if (data:GetData(target.."/mode[1]/unlocked/text()") == "true") then
+                            local candidate = 0 + data:GetData(target.."/id/text()")
+                            if (candidate >= 0 and candidate < 128) then
+                                node = candidate
+                                first = ix
+                            end
+                        end
+                    end
                     break
                 end
             end
@@ -1024,6 +1028,15 @@ static void hook_trace(u32 entry, u32 name, u32 stub) { // entry: {name, descrip
 #include "manual_disk_probe.h"
 // Use only the two fixed calls, on the level scripting thread, not the pause-menu Lua state.
 // The existing development hook uses the same empty-stack sequence for calling Lua.
+// Archive reads also include background streaming during normal gameplay.
+// For F8 only, prefer a short lull, then defer to the live readiness gates.
+// Never bypass the manager, player, world, script stack or slot checks.
+static constexpr bool manual_archive_ready(int request,u64 elapsed,u64 quiet) {
+    return request==quick_load_request ? (quiet>=250 || elapsed>=1000) : quiet>1000;
+}
+static_assert(manual_archive_ready(quick_load_request,1000,0));
+static_assert(!manual_archive_ready(quick_load_request,999,249));
+static_assert(!manual_archive_ready(quick_save_request,2000,250));
 static PPUFunc* manual_probe_time_orig;
 static void manual_probe_time(PPUContext& ctx, u8* base) {
     static thread_local bool inside = false;
@@ -1115,7 +1128,9 @@ static void manual_probe_time(PPUContext& ctx, u8* base) {
         const bool arriving = queued==routed_load_request;
         const int requested = queued==1 || queued==quick_save_request ? 1 : 2;
         const bool changed_world = manual_probe_world.load() != manual_probe_game();
-        const bool expired = changed_world || GetTickCount64() - manual_probe_since.load() > 5000;
+        const u64 elapsed=GetTickCount64()-manual_probe_since.load();
+        const u64 archive_quiet=fs_archive_quiet_ms();
+        const bool expired = changed_world || elapsed > 5000;
         const bool playable = !expired && kz3_in_game() && kz3_mouse_for_view() &&
             manual_probe_solo(ctx) && manual_player_ready();
         if (expired || (quick && !playable)) {
@@ -1134,13 +1149,13 @@ static void manual_probe_time(PPUContext& ctx, u8* base) {
                     (int)kz3_in_game(), (int)kz3_mouse_for_view(), (int)(kz3_player()!=0), (int)(kz3_soldier()!=0), (int)kz3_film_on(),
                     (unsigned long long)fs_archive_quiet_ms(), (int)(guest_mapped(top) && guest_mapped(bottom) && ld32(P(top)) == ld32(P(bottom))));
             }
-        } else if (playable && fs_archive_quiet_ms() > 1000
+        } else if (playable && manual_archive_ready(queued,elapsed,archive_quiet)
             && probe_manager_idle(manual_probe_game()+0x17C)
             && guest_mapped(top) && guest_mapped(bottom) && ld32(P(top)) == ld32(P(bottom))) {
             if (manual_probe_request.compare_exchange_strong(queued,0)) {
                 if (requested==2) rsx::show_manual_notice(rsx::ClearLoadNotice);
-                if (quick) kz_log("manual saves: quick %s dispatch after %llu ms",requested==1 ? "save":"load",
-                    (unsigned long long)(GetTickCount64()-manual_probe_since.load()));
+                if (quick) kz_log("manual saves: quick %s dispatch after %llu ms, quiet_ms=%llu",requested==1 ? "save":"load",
+                    (unsigned long long)elapsed,(unsigned long long)archive_quiet);
                 inside=true;
                 auto script=[&](const char* source) {
                     PPUContext c = ctx;

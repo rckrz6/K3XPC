@@ -52,7 +52,9 @@ The files live under `manual_saves/` as
 Use the hotkeys during ordinary gameplay. Menus, movies, death and some
 scripted sequences can block requests. Avoid saving during vehicle sequences
 or transitions. An accepted hotkey request can wait up to five seconds for
-loading and checkpoint activity to settle. The save captures the moment
+loading and checkpoint activity to settle. Quick Load prefers a quarter second
+of quiet archive activity. After one second, background streaming alone
+no longer blocks it. All gameplay and checkpoint checks still apply. The save captures the moment
 it runs. You can still take damage while a quickload is queued. Repeated
 presses do not stack. Pausing, dying or leaving solo play can cancel a
 pending request. After respawning, press Quick Load again once in control.
@@ -103,7 +105,9 @@ its own checkpoint.
 
 **Cross-mission loading is experimental.** Continue can lead to a different
 checkpoint, so the beta first starts the saved section through Mission Select.
-The start point must be available in this profile. The beta checks the
+For snapshots spanning consecutive sections, the beta uses the saved
+section list to advance from the original node in Mission Select.
+Both the original and destination nodes must be unlocked. The beta checks the
 section and difficulty again before handing the snapshot to the game. A
 mismatch or a change to the selected snapshot during the transition
 stops the manual restore. Each manual save and quicksave records
@@ -114,8 +118,6 @@ requests a skip for the mission intro as loading permits. Normal story
 movies and audio settings are unchanged. A mission transition can wait up
 to two minutes and the native restore has a separate 15-second timeout.
 Pausing and resuming keeps the loading screen and the original deadline.
-Choose **Cancel Manual Load** while waiting to stop the restore. This leaves you
-in the mission that has loaded. Reopen pause for the normal options.
 
 The reader checks file size, format, title ID, context, snapshot structure
 and checksum. It accepts V2 and V3 slots and ignores the old V3 magazine
@@ -124,12 +126,16 @@ does not establish where a file came from.
 
 ## Review checklist
 
+- Save in Courtyard Battle after entering from City Blocks. Restart, load
+  the save and verify location and objectives. Repeat from City Blocks with F8.
+- Test Quick Load while moving through a streaming area and after revival.
+
 - Save in two different slots. Cancel an overwrite and a deletion, then
   restart the game and confirm the original slots still load.
 - After a failed save, reach a native autosave. Check that the manual file
   stayed unchanged and Restart Last Checkpoint uses the new autosave.
 - Pause during a cross-mission load. Resume with Back and with Start. Check
-  that the temporary checkpoint stays hidden. Repeat with Cancel Manual Load.
+  that the temporary checkpoint stays hidden.
 - On a disposable profile, replace a slot while its delete prompt is open.
   Confirm and check that the replacement survives. Delete a damaged copy
   and verify the other slots are intact.

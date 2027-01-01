@@ -83,6 +83,28 @@ static bool probe_matches_checkpoint(const u8* data,size_t n,const u8* checkpoin
     return probe_disk_snapshot(checkpoint,size) && probe_disk_snapshot(data,n) &&
         !memcmp(data,checkpoint,8);
 }
+// A checkpoint can span several streamed sections. The saved start node
+// stays fixed as play advances. Only infer a Mission Select offset when
+// the section list, active IDs and settings all agree on forward progress.
+static constexpr int probe_section_offset(const u8* d) {
+    const unsigned count=d[7], active=d[5];
+    if (!count || count>56 || d[6]!=active || d[64+77]!=active ||
+        d[8+count-1]!=active) return -1;
+    for (unsigned i=1;i<count;++i)
+        if (unsigned(d[8+i])!=unsigned(d[8])+i) return -1;
+    return int(count)-1;
+}
+// A fresh Mission Select checkpoint may only list the destination.
+// The caller already checked the exact live mission, section and difficulty.
+// Keep the stricter comparison for save capture.
+static bool probe_restore_compatible(const u8* data,size_t n,const u8* checkpoint,size_t size) {
+    if (probe_matches_checkpoint(data,n,checkpoint,size)) return true;
+    if (!probe_disk_snapshot(data,n) || !probe_disk_snapshot(checkpoint,size)) return false;
+    const int a=probe_section_offset(data), b=probe_section_offset(checkpoint);
+    return a>=0 && b>=0 && (a==0 || b==0) && !memcmp(data,checkpoint,7) &&
+        be(data+64+80,2)==be(checkpoint+64+80,2) &&
+        !memcmp(data+64+72,checkpoint+64+72,4);
+}
 static bool probe_disk_read(int index, std::vector<u8>& slot, std::string& context) {
     if (index < 1 || index > quick_slot || !probe_disk_small_file(probe_path(index),slot,224+probe_disk_capacity)
         || slot.size()<probe_disk_header+64) return false;
@@ -377,7 +399,7 @@ static std::string probe_menu(PPUContext& ctx,const char* op) {
     if (lobby) ++op;
     const bool frontend=lobby || !strcmp(op,"lobby") || !strcmp(op,"launch") ||
         !strcmp(op,"return") || (probe_route.load()==ManualRoute::Armed &&
-        (!strcmp(op,"level") || !strcmp(op,"node") || !strcmp(op,"difficulty") ||
+        (!strcmp(op,"level") || !strcmp(op,"node") || !strcmp(op,"offset") || !strcmp(op,"difficulty") ||
          !strcmp(op,"started") || !strcmp(op,"failed")));
     const auto mode=frontend ? (probe_frontend_allowed() ? ManualMode::Transition : ManualMode::Blocked)
                              : manual_mode();
@@ -456,25 +478,20 @@ static std::string probe_menu(PPUContext& ctx,const char* op) {
         probe_stage(ManualRoute::Armed,15000); return "1";
     }
     if (!strcmp(op,"waiting")) return stage==ManualRoute::Waiting ? "1":"0";
-    if (!strcmp(op,"cancel")) {
-        auto expected=ManualRoute::Waiting;
-        if (probe_route.compare_exchange_strong(expected,ManualRoute::Idle)) {
-            manual_cover_until=0;
-            manual_cover_paused=false;
-            probe_skip_once=false;
-            kz_log("manual saves: user cancelled pending restore from pause");
-        }
-        return "0";
-    }
     if (stage==ManualRoute::Armed && probe_launch_ok(probe_target)) {
         const auto* launch=probe_target.data()+probe_disk_header+64;
         const unsigned level=(unsigned)be(launch+80,2), node=launch[76];
         if (!strcmp(op,"level")) return std::to_string(level);
         if (!strcmp(op,"node")) return std::to_string(node);
+        if (!strcmp(op,"offset")) {
+            const int delta=probe_section_offset(probe_target.data()+probe_disk_header);
+            kz_log("manual saves: level %u base node %u active section %u offset %d",level,node,(unsigned)launch[77],delta);
+            return std::to_string(delta>0 ? delta : 0);
+        }
         if (!strcmp(op,"difficulty")) return std::to_string(probe_target[61]);
         if (!strcmp(op,"started")) {
             manual_soldier_world.store(0);
-            kz_log("manual saves: selected campaign level %u node %u difficulty code %u",level,node,(unsigned)probe_target[61]);
+            kz_log("manual saves: selected campaign level %u base node %u difficulty code %u",level,node,(unsigned)probe_target[61]);
             probe_skip_once=true;
             probe_stage(ManualRoute::Waiting,120000);
             manual_cover_until=probe_until.load();
@@ -579,7 +596,7 @@ static std::string probe_menu(PPUContext& ctx,const char* op) {
 static bool probe_can_restore(u32 manager) {
     const u32 at=ld32(P(manager+0x34)), n=ld32(P(manager+0x38));
     return probe_loaded.size()>probe_disk_header && probe_disk_range(at,probe_disk_capacity) &&
-        probe_matches_checkpoint(probe_loaded.data()+probe_disk_header,probe_loaded.size()-probe_disk_header,P(at),n);
+        probe_restore_compatible(probe_loaded.data()+probe_disk_header,probe_loaded.size()-probe_disk_header,P(at),n);
 }
 static bool probe_prepare_capture(u32 manager) {
     if (!probe_manager_idle(manager)) return false;
@@ -781,7 +798,7 @@ static void probe_disk_tick(PPUFunc* orig, PPUContext& ctx, u8* base) {
     const u32 at = ld32(P(manager + 0x34)), old_n = ld32(P(manager + 0x38));
     const auto& slot=probe_loaded;
     if (slot.size() < probe_disk_header+64 || !probe_disk_range(at, probe_disk_capacity) ||
-        !probe_matches_checkpoint(slot.data()+probe_disk_header,slot.size()-probe_disk_header,P(at),old_n)) {
+        !probe_restore_compatible(slot.data()+probe_disk_header,slot.size()-probe_disk_header,P(at),old_n)) {
         manual_probe_disk_pending = false;
         manual_cover_until=0;
         rsx::show_manual_notice(rsx::LoadCancelled);
