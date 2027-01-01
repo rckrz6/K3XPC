@@ -7,7 +7,7 @@ trigger normal autosaves. Keep your regular playthrough separate.
 ## Menus
 
 - Main menu > Load Manual Save (Alpha) starts an offline campaign load.
-  The profile needs a working Continue checkpoint first.
+  The saved start point must be available in solo Mission Select.
 - Pause in solo campaign to save, load or delete. The five slots appear
   in a Windows picker. Wait for gameplay to resume, then reopen the picker
   and verify the timestamp before quitting.
@@ -30,11 +30,13 @@ loading. This is not a frame-by-frame recording of the running process.
   or network state. Some restricted states disable the rows. Avoid vehicles,
   scripted interactions, films, death and transitions. The game needs a
   controllable player and an idle save manager. A request can time out.
-- Cross-mission loading is experimental. It uses the saved mission settings
-  for one native Continue call, restores the profile record immediately,
-  then waits up to two minutes for gameplay. A wrong section, difficulty or
-  changed slot stops the restore to avoid mixing mission scripts. A failed
-  transition may leave you at a normal checkpoint. Check probe-stderr.log.
+- Cross-mission loading is experimental. Continue can launch an unrelated
+  checkpoint in the same mission, so the loader uses Mission Select and
+  checks the start point before launch. It waits up to two minutes for
+  playable conditions. Pause and choose Cancel Manual Load to stop waiting.
+  This leaves you in the loaded mission. Reopen pause to see the normal
+  options. A section or difficulty mismatch stops the restore to avoid
+  mixing mission scripts. See probe-stderr.log for transition details.
 - Slots without a difficulty can only be restored from the same section.
   Resave to another slot on the desired difficulty to enable mission loading.
   V2 and V3 files are checked before loading. V3 magazine records are ignored.

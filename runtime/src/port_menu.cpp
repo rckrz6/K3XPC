@@ -517,6 +517,9 @@ static bool k3_campaign_pause(std::string& s) { // The game quits when its fade 
         const std::string tag="gRoot:GetTag(\"ltm_port_"+op+"\")";
         init+=tag+":SetVisible(ceTrace(\"PORTjvisible\") == \"1\")"+nl+tag+":SetEnabled(ceTrace(\"PORTjallowed\") == \"1\")"+nl;
     }
+    items+="<listitem class=\"campoptions\" id=\"ltm_port_cancel\" label=\"CANCEL MANUAL LOAD (ALPHA)\" visible=\"false\" onaccept=\"script(optionsscript, PortCancelLoad)\"/>"+nl;
+    actions+="function PortCancelLoad()"+nl+"ceTrace(\"PORTjcancel\")"+nl+"BackToGame()"+nl+"end"+nl;
+    init+="gRoot:GetTag(\"ltm_port_cancel\"):SetVisible(ceTrace(\"PORTjwaiting\") == \"1\")"+nl;
     const bool added=replace_once(s,quit,items+quit) && replace_once(s,on,actions+on+init);
     kz_log("manual save probe: campaign pause page %s", added ? "patched" : "not patched");
     return added;
@@ -531,17 +534,52 @@ static bool k3_spawn(std::string& s) { return replace_once(s, "\t\tfunction OnPa
 static bool k3_manual_lobby(std::string& s) {
     if (!manual_probe_enabled()) return true;
     const std::string focus="\t\t\tOnFocusChange()"+nl;
-    return replace_once(s,focus,focus+
-        "if ceTrace(\"PORTjlaunch\") == \"1\" then"+nl+
-        "gGameState:ResetGame()"+nl+
-        "if gGameState:CanContinueGame() then gGameState:ContinueGame() end"+nl+
-        "local code = 0 + ceTrace(\"PORTjstarted\")"+nl+
-        "if code > 0 then"+nl+
-        "gGameState:SetDifficulty(code - 1)"+nl+
-        "gContinueCampaign = true"+nl+
-        "gMenu:StartLoading(\"menu_continuing_campaign\")"+nl+
-        "gMenuLogin:Login(0, false, false)"+nl+
-        "end"+nl+"end"+nl);
+    // Follow campaignlevelselect, campaignmissionselect and campaigndifficulty.
+    // A native Continue may reuse a different checkpoint in this same level.
+    const std::string route=R"lua(if ceTrace("PORTjlaunch") == "1" then
+    local data = gRoot:GetTag("levels")
+    local level = 0 + ceTrace("PORTjlevel")
+    local node = 0 + ceTrace("PORTjnode")
+    local code = 0 + ceTrace("PORTjdifficulty")
+    local path = "campaign/chapter[1]/level"
+    local count = 0 + data:GetData(path.."/count()")
+    local first = 0
+    for ix = 1, count do
+        local row = path.."["..ix.."]"
+        if (0 + data:GetData(row.."/id/text()") == level) then
+            local nodes = 0 + data:GetData(row.."/node/count()")
+            for j = 1, nodes do
+                local item = row.."/node["..j.."]"
+                if (0 + data:GetData(item.."/id/text()") == node and data:GetData(item.."/mode[1]/unlocked/text()") == "true") then
+                    first = ix
+                    break
+                end
+            end
+            break
+        end
+    end
+    if (first == 0 or code < 1 or code > 4) then
+        ceTrace("PORTjfailed")
+    else
+        gGameState:ResetGame()
+        for ix = first, count do
+            gGameState:AddRound(0 + data:GetData(path.."["..ix.."]/id/text()"))
+        end
+        gGameState:SetStartNodeNumber(node)
+        gGameState:SetDifficulty(code - 1)
+        gGameState:ClearAllowedMissionTypes()
+        gGameState:AddAllowedMissionType(31, 7 * 24 * 60 * 60, 0, 0, 0, 0, 0, 0, 0, 0)
+        if (0 + gGameState:GetStartNodeNumber() == node and ceTrace("PORTjstarted") == "1") then
+            gContinueCampaign = true
+            gMenu:StartLoading("menu_continuing_campaign")
+            gMenuLogin:Login(0, false, false)
+        else
+            ceTrace("PORTjfailed")
+        end
+    end
+end
+)lua";
+    return replace_once(s,focus,focus+route);
 }
 static bool k3_main(std::string& s) { // the main menu: PC SETTINGS and TROPHIES below OPTIONS
     const std::string opt = "<listitem label=\"@key{menu_options}\" onaccept=\"open(file:///common/mainsettings.gum)\"/>" + nl;
@@ -761,7 +799,24 @@ static void manual_probe_time(PPUContext& ctx, u8* base) {
     // A new level owns a new world and save manager. Only arm a restore
     // once play has started, with a complete native checkpoint to preserve.
     bool arriving=false;
-    if (!inside && probe_stage_now()==ManualRoute::Waiting && kz3_in_game() &&
+    const bool waiting=!inside && probe_stage_now()==ManualRoute::Waiting;
+    if (waiting) {
+        static thread_local u64 next_report=0;
+        const u64 now=GetTickCount64();
+        if (now>=next_report) {
+            next_report=now+5000;
+            const bool playing=kz3_in_game();
+            const bool solo=playing && manual_probe_solo(ctx);
+            const u32 m=solo ? manual_probe_game()+0x17c : 0;
+            const bool ready=m && probe_disk_range(m,0x44) && ld32(P(m))==0x00F39640;
+            kz_log("manual saves: waiting play=%d input=%d solo=%d player=%d soldier=%d quiet_ms=%llu stack=%d manager=%d bytes=%u",
+                (int)playing,(int)(playing && kz3_mouse_for_view()),(int)solo,(int)(kz3_player()!=0),
+                (int)(kz3_soldier()!=0),(unsigned long long)fs_archive_quiet_ms(),
+                (int)(guest_mapped(top) && guest_mapped(bottom) && ld32(P(top))==ld32(P(bottom))),
+                (int)ready,ready ? ld32(P(m+0x38)) : 0u);
+        }
+    }
+    if (waiting && kz3_in_game() &&
         kz3_mouse_for_view() && manual_probe_solo(ctx) && kz3_player() && kz3_soldier() &&
         fs_archive_quiet_ms()>1000 && guest_mapped(top) && guest_mapped(bottom) &&
         ld32(P(top))==ld32(P(bottom))) {

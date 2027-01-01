@@ -138,7 +138,7 @@ static u8 probe_active_difficulty() {
 enum class ManualRoute { Idle, Returning, Lobby, Armed, Waiting };
 static std::atomic<ManualRoute> probe_route{ManualRoute::Idle};
 static std::atomic<u64> probe_until{0};
-static PPUFunc* probe_continue_orig=nullptr;
+
 static std::vector<u8> probe_target;
 static void probe_stage(ManualRoute next, u64 ms) {
     probe_until=GetTickCount64()+ms;
@@ -153,10 +153,10 @@ static ManualRoute probe_stage_now() {
 }
 static bool probe_launch_ok(const std::vector<u8>& d) {
     // BCUS98234 1.14. Match only the observed 136-byte game settings block.
-    if (!probe_continue_orig || d.size()<probe_disk_header+204 || !d[61] || d[61]>4) return false;
+    if (d.size()<probe_disk_header+204 || !d[61] || d[61]>4) return false;
     const auto* launch=d.data()+probe_disk_header+64;
     return be(launch,4)==136 && be(launch+4,2)==0xbc && launch[6]==0xff &&
-        be(launch+80,2)>0 && be(launch+80,2)<0x8000;
+        launch[76]<128 && be(launch+80,2)>0 && be(launch+80,2)<0x8000;
 }
 static bool probe_begin(int index, ManualRoute stage) {
     std::string context;
@@ -170,29 +170,9 @@ static bool probe_begin(int index, ManualRoute stage) {
     kz_log("manual saves: routing to %s difficulty %u",context.c_str(),(unsigned)probe_target[61]);
     return true;
 }
-static void probe_continue(PPUContext& ctx,u8* base) {
-    if (probe_stage_now()!=ManualRoute::Armed) { probe_continue_orig(ctx,base); return; }
-    probe_route=ManualRoute::Idle;
-    // ContinueGame reads the saved profile (+77C), then configures the live
-    // game (+778). Substitute just the launch record during the synchronous read.
-    const u32 p=ld32(P(0x15FCF80+0x77C));
-    if (!probe_launch_ok(probe_target) || !probe_disk_range(p,0x11B14) ||
-        ld32(P(p+8)) || P(p+0x18)[0] || ld32(P(p+0x119D8))==0xffffffffu ||
-        P(p+0x119dc)[0]==0xff || P(p+0x119df)[0] || ld32(P(p+0x11a10))!=136) {
-        kz_log("manual saves: profile not ready for launch"); return;
-    }
-    struct Backup {
-        u8* ptr; u8 original[140];
-        ~Backup() { memcpy(ptr,original,sizeof original); }
-    };
-    {
-        Backup backup{P(p+0x11a10),{}};
-        memcpy(backup.original,backup.ptr,sizeof backup.original);
-        memcpy(backup.ptr,probe_target.data()+probe_disk_header+64,sizeof backup.original);
-        probe_continue_orig(ctx,base);
-    }
-    probe_stage(ManualRoute::Waiting,120000);
-}
+// Native deserializer at 0x4DA964 copies settings byte 0x48 to the
+// SetStartNodeNumber field (+0x34). The round array begins at 0x4C.
+// Use the campaign menu to start it, without touching the Continue record.
 static std::string probe_menu(PPUContext& ctx,const char* op) {
     if (!manual_probe_installed) return "0";
     const auto stage=probe_stage_now();
@@ -203,13 +183,33 @@ static std::string probe_menu(PPUContext& ctx,const char* op) {
     }
     if (!strcmp(op,"launch")) {
         if (stage!=ManualRoute::Lobby) return "0";
-        probe_stage(ManualRoute::Armed,1500); return "1";
+        probe_stage(ManualRoute::Armed,15000); return "1";
     }
-    if (!strcmp(op,"started")) {
-        if (stage==ManualRoute::Waiting) return std::to_string(probe_target[61]);
-        probe_route=ManualRoute::Idle;
-        dialog_pick(L"Manual saves (Alpha)",L"Campaign launch failed. Check that Continue is available.",{L"Return"},L"OK",L"Cancel");
+    if (!strcmp(op,"waiting")) return stage==ManualRoute::Waiting ? "1":"0";
+    if (!strcmp(op,"cancel")) {
+        auto expected=ManualRoute::Waiting;
+        if (probe_route.compare_exchange_strong(expected,ManualRoute::Idle))
+            kz_log("manual saves: user cancelled pending restore from pause");
         return "0";
+    }
+    if (stage==ManualRoute::Armed && probe_launch_ok(probe_target)) {
+        const auto* launch=probe_target.data()+probe_disk_header+64;
+        const unsigned level=(unsigned)be(launch+80,2), node=launch[76];
+        if (!strcmp(op,"level")) return std::to_string(level);
+        if (!strcmp(op,"node")) return std::to_string(node);
+        if (!strcmp(op,"difficulty")) return std::to_string(probe_target[61]);
+        if (!strcmp(op,"started")) {
+            kz_log("manual saves: selected campaign level %u node %u difficulty code %u",level,node,(unsigned)probe_target[61]);
+            probe_stage(ManualRoute::Waiting,120000);
+            return "1";
+        }
+        if (!strcmp(op,"failed")) {
+            probe_route=ManualRoute::Idle;
+            kz_log("manual saves: unavailable campaign level %u node %u",level,node);
+            dialog_pick(L"Manual saves (Alpha)",L"Saved start point unavailable. Check Mission Select.",
+                {L"Return to campaign menu"},L"OK",L"Cancel");
+            return "0";
+        }
     }
     if (stage!=ManualRoute::Idle || manual_probe_request.load() || manual_probe_disk_pending.load()) return "0";
     if (!strcmp(op,"main")) {
@@ -325,13 +325,7 @@ static bool probe_disk_init() {
         ld32(P(0x501BA0)) != 0x3CC00008 || ld32(P(0x502018)) != 0x4BFFDB1D) return false;
     for (u32 f : {a, b})
         if (f < kz_text_begin || f >= kz_text_end || !kz_func_table[(f - kz_text_begin) / 4]) return false;
-    constexpr u32 launch=0x4DBAB0;
-    if (ld32(P(0x1362500))==launch && ld32(P(launch+0x68))==0x4BFFFE99 &&
-        launch>=kz_text_begin && launch<kz_text_end) {
-        auto& entry=kz_func_table[(launch-kz_text_begin)/4];
-        if (entry) { probe_continue_orig=entry; entry=probe_continue; }
-    }
-    kz_log("manual saves: campaign launch hook %s",probe_continue_orig?"ready":"unavailable");
+    kz_log("manual saves: Mission Select routing enabled");
     probe_disk_world_tick_a = kz_func_table[(a - kz_text_begin) / 4];
     probe_disk_world_tick_b = kz_func_table[(b - kz_text_begin) / 4];
     kz_func_table[(a - kz_text_begin) / 4] = probe_disk_tick_a;
