@@ -20,7 +20,9 @@ static constexpr const char* probe_difficulty_label(unsigned code) {
 static std::vector<u8> probe_loaded;
 static std::vector<u8> probe_previous;
 static u32 probe_address;
+static constexpr int quick_slot = 6;
 static std::filesystem::path probe_path(int index) {
+    if (index == quick_slot) return fs_user_root() / "manual_saves" / "quicksave.kzs";
     return fs_user_root() / "manual_saves" / ("campaign-" + std::to_string(index) + ".kzs");
 }
 static constexpr bool probe_context_ok(std::string_view s) {
@@ -69,7 +71,7 @@ static bool probe_matches_checkpoint(const u8* data,size_t n,const u8* checkpoin
         !memcmp(data,checkpoint,8);
 }
 static bool probe_disk_read(int index, std::vector<u8>& slot, std::string& context) {
-    if (index < 1 || index > 5 || !probe_disk_small_file(probe_path(index),slot,224+probe_disk_capacity)
+    if (index < 1 || index > quick_slot || !probe_disk_small_file(probe_path(index),slot,224+probe_disk_capacity)
         || slot.size()<probe_disk_header+64) return false;
     const bool v3 = !memcmp(slot.data()+32,"KZMSP003",8);
     if (!v3 && memcmp(slot.data()+32,"KZMSP002",8)) return false;
@@ -84,7 +86,7 @@ static bool probe_disk_read(int index, std::vector<u8>& slot, std::string& conte
     return slot[61] <= 4 && probe_context_ok(context);
 }
 static bool probe_write(int index,const std::vector<u8>& data) {
-    if (index<1 || index>5 || !probe_context_ok(probe_context) || !probe_disk_snapshot(data.data(),data.size())) return false;
+    if (index<1 || index>quick_slot || !probe_context_ok(probe_context) || !probe_disk_snapshot(data.data(),data.size())) return false;
     if (!probe_difficulty_code || probe_difficulty_code > 4) return false;
     std::vector<u8> d(probe_disk_header+data.size());
     d[61]=probe_difficulty_code;
@@ -99,7 +101,7 @@ static bool probe_write(int index,const std::vector<u8>& data) {
 // First character encodes availability for the native menu. No save bytes
 // or unchecked strings are interpreted as menu markup or Lua.
 static std::string probe_row(int index) {
-    const std::string prefix=std::to_string(index)+". ";
+    const std::string prefix=index==quick_slot ? "QUICK - " : std::to_string(index)+". ";
     std::error_code ec;
     const bool exists=std::filesystem::exists(probe_path(index),ec);
     if (ec) return "!"+prefix+"UNAVAILABLE";
@@ -113,6 +115,7 @@ static std::string probe_row(int index) {
     // Native dialog options have fixed-height rows. Keep the timestamp in
     // the file, and reserve space here for the longest difficulty name.
     if (section.empty()) section="Campaign";
+    if (index==quick_slot) return "V"+prefix+(section.size()>14 ? section.substr(0,11)+"..." : section);
     if (section.size()>11) section=section.substr(0,8)+"...";
     return "V"+prefix+section+" - "+probe_difficulty_label(slot[61]);
 }
@@ -181,6 +184,10 @@ static bool probe_begin(int index, ManualRoute stage) {
 // Use the campaign menu to start it, without touching the Continue record.
 static std::string probe_menu(PPUContext& ctx,const char* op) {
     if (!manual_probe_installed) return "0";
+    if (!strcmp(op,"savekey") || !strcmp(op,"loadkey")) {
+        const int key=kbm_binding(*op=='s' ? A_QUICK_SAVE : A_QUICK_LOAD);
+        return key ? kbm_key_name(key) : "UNBOUND";
+    }
     const auto stage=probe_stage_now();
     if (!strcmp(op,"opening") || !strcmp(op,"missing") || !strcmp(op,"titled") ||
         !strcmp(op,"ready") || !strcmp(op,"closed")) {
@@ -253,12 +260,12 @@ static std::string probe_menu(PPUContext& ctx,const char* op) {
     }
     if (stage!=ManualRoute::Idle || manual_probe_request.load() || manual_probe_disk_pending.load()) return "0";
     const std::string_view cmd(op);
-    if (!cmd.empty() && cmd.back()>='1' && cmd.back()<='5') {
+    if (!cmd.empty() && cmd.back()>='1' && cmd.back()<='6') {
         const int index=cmd.back()-'0';
         const auto verb=cmd.substr(0,cmd.size()-1);
         // The menu script only needs a display label and a one-character
         // availability flag. Read each slot once and recheck on selection.
-        static thread_local char display_state[5]{};
+        static thread_local char display_state[quick_slot]{};
         if (verb=="row") {
             const auto row=probe_row(index);
             display_state[index-1]=row[0];
@@ -276,6 +283,7 @@ static std::string probe_menu(PPUContext& ctx,const char* op) {
         }
         kz_log("manual saves: %s requested",op);
         if (verb=="campaign") return probe_begin(index,ManualRoute::Lobby) ? "1":"0";
+        if (index==quick_slot && verb!="load") return "0";
         if (!manual_probe_solo(ctx) || !kz3_player() || !kz3_soldier()) return "0";
         const auto row=probe_row(index);
         if (verb=="delete") {
@@ -369,7 +377,7 @@ static void probe_disk_tick(PPUFunc* orig, PPUContext& ctx, u8* base) {
         memcpy(P(at),previous.data(),old_n); st32(P(manager+0x38),old_n);
         const int index=probe_index.load();
         const bool ok=!data.empty() && probe_write(index,data);
-        rsx::show_manual_notice(ok ? index : 7);
+        rsx::show_manual_notice(ok ? (index==quick_slot ? 9 : index) : 7);
         kz_log("manual saves: slot %d %s, %u bytes, %s, previous checkpoint buffer restored",
             index,ok?"written":"capture failed",n,probe_context.c_str());
         manual_probe_disk_pending=0; return;

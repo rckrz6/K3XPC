@@ -8,7 +8,11 @@
 // A key is its place on the keyboard (PC scan code, +0x100 for the extended ones), so WASD stays a block on every layout.
 enum : int { KEY_NONE = 0, KEY_MOUSE1 = 0x200, KEY_MOUSE2, KEY_MOUSE3, KEY_MOUSE4, KEY_MOUSE5, KEY_WHEEL_UP, KEY_WHEEL_DOWN, KEY_COUNT };
 enum Act : int { A_FORWARD, A_BACK, A_LEFT, A_RIGHT, A_FIRE, A_AIM, A_ALTFIRE, A_RELOAD, A_USE, A_SWITCH, A_CROUCH, A_SPRINT, A_JUMP, A_JET, A_MELEE, A_GRENADE, A_PRIMARY, A_SIDEARM, A_HEAVY, A_LIGHT, A_ZOOMIN, A_ZOOMOUT, A_DIRECTION, A_OBJECTIVES, A_PAUSE,
-    A_VFIRE, A_VFIRE2, A_VZOOM, A_VBRAKE, A_VBOOST, A_VVIEW, A_VTURRETL, A_VTURRETR, A_VEXIT, A_COUNT };
+    A_VFIRE, A_VFIRE2, A_VZOOM, A_VBRAKE, A_VBOOST, A_VVIEW, A_VTURRETL, A_VTURRETR, A_VEXIT,
+#if KZ_GAME == 3 && defined(_WIN32)
+    A_QUICK_SAVE, A_QUICK_LOAD,
+#endif
+    A_COUNT };
 enum : int { ON_FOOT, IN_VEHICLE, WITH_JETPACK }; struct ActInfo { const char* id, * label; int key, where = ON_FOOT; }; // `where`: a key does one thing in each of these; with the jetpack on, everything on foot counts too (kz3_input.cpp, jet_on)
 extern const ActInfo kbm_actions[A_COUNT];
 

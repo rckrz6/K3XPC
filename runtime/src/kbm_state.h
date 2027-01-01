@@ -4,6 +4,10 @@
 #include "kbm.h"
 #include <atomic>
 #include <string>
+#if KZ_GAME == 3 && defined(_WIN32)
+// One fresh key edge, consumed on the campaign scripting thread.
+inline std::atomic<u64> quick_edge{0};
+#endif
 inline std::atomic<bool> held[KEY_COUNT]; inline std::atomic<u32> presses[KEY_COUNT]; inline std::atomic<s64> moved_x, moved_y; void mouse_at(u64 ns, double& x, double& y); /* where they stood at that time (gcm_time_ns), kbm.cpp */
 inline std::atomic<s64> shot_x, shot_y;                                // where the mouse was when the fire key went down
 inline std::atomic<s64> circled, sided;                                // for valves: thousandths of a radian the mouse went round clockwise, and counts to the right in straight strokes

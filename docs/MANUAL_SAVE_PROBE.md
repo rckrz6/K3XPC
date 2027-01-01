@@ -13,7 +13,17 @@ trigger normal autosaves. Keep your regular playthrough separate.
   Overwrite and delete require confirmation. Back cancels.
 - Continue and Restart Last Checkpoint still use the game's checkpoint.
   The separate files are manual_saves/campaign-1.kzs through campaign-5.kzs.
-  Loading another mission discards unsaved progress after confirmation.
+  Loading from the pause menu asks before discarding unsaved progress.
+
+## Quick Save and Quick Load
+
+- F5 replaces only manual_saves/quicksave.kzs. Wait for the quick save confirmation.
+- F8 loads that file immediately, even across missions. Unsaved progress will be lost.
+- Bind both actions in PC Settings > Mouse and Keyboard. Manual Saves shows
+  the current keys. A conflicting existing binding leaves the new action unbound.
+- Use these keys during ordinary solo campaign gameplay. They do not work in
+  menus, co-op, movies or restricted scenes. The load menus also list the
+  quicksave so you can resume from Campaign after restarting the game.
 
 ## What the game can restore
 

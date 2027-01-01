@@ -535,6 +535,7 @@ static const std::string manual_dialogs=R"gum(<dialog id="dlg_slots" label="MANU
     <dialogoption id="ms3" label="SLOT 3" value="slot3"/>
     <dialogoption id="ms4" label="SLOT 4" value="slot4"/>
     <dialogoption id="ms5" label="SLOT 5" value="slot5"/>
+    <dialogoption id="ms6" label="QUICK SAVE" value="slot6" visible="false"/>
     <dialogoption id="ms_back" label="@key{menu_legend_back}" value="back"/>
 </dialog>
 <dialog id="dlg_slot_load" label="LOAD" default-focus="ms_load_yes" cancelable="true">
@@ -562,7 +563,10 @@ function PortSlots(action)
         ceTrace("PORTjmissing")
         return
     end
-    dialog:SetAttribute("label",title.." (ALPHA)")
+    local heading = title.." (ALPHA)"
+    if action == "save" then heading = "SAVE GAME  /  QUICK SAVE ["..ceTrace("PORTjsavekey").."]" end
+    if action == "load" or action == "campaign" then heading = "LOAD GAME  /  QUICK LOAD ["..ceTrace("PORTjloadkey").."]" end
+    dialog:SetAttribute("label",heading)
     ceTrace("PORTjtitled")
     for i=1,5 do
         local row = gRoot:GetTag("ms"..i)
@@ -572,6 +576,15 @@ function PortSlots(action)
             row:SetEnabled(state == "V" or (action == "save" and (state == "E" or state == "X")))
         else
             ceTrace("PORTjmissing"..i)
+        end
+    end
+    local quick = gRoot:GetTag("ms6")
+    if quick then
+        local loading = action == "load" or action == "campaign"
+        quick:SetVisible(loading)
+        if loading then
+            quick:SetAttribute("label",ceTrace("PORTjrow6"))
+            quick:SetEnabled(ceTrace("PORTjdisplay6") == "V")
         end
     end
     ceTrace("PORTjready")
@@ -590,10 +603,10 @@ function PortSlotClose(e)
     local value = e:GetSender():GetValue()
     msIndex = ""
     local index = ""
-    for i=1,5 do
+    for i=1,6 do
         if value == ("slot"..i) then index = ""..i end
     end
-    if index == "" then return end
+    if index == "" or (index == "6" and msAction ~= "campaign" and msAction ~= "load") then return end
     local state = ceTrace("PORTjstate"..index)
     if state ~= "V" and not (msAction == "save" and (state == "E" or state == "X")) then return end
     msIndex = index
@@ -602,7 +615,9 @@ function PortSlotClose(e)
         return
     end
     if msAction == "load" then
-        gRoot:GetTag("dlg_slot_load"):SetAttribute("label","LOAD SLOT "..msIndex.."? UNSAVED PROGRESS WILL BE LOST.")
+        local target = "SLOT "..msIndex
+        if msIndex == "6" then target = "QUICK SAVE" end
+        gRoot:GetTag("dlg_slot_load"):SetAttribute("label","LOAD "..target.."? UNSAVED PROGRESS WILL BE LOST.")
         gMenu:DoAction("dialog(dlg_slot_load, "..msOwner..", PortSlotConfirm)")
         return
     end
@@ -646,6 +661,7 @@ static bool k3_campaign_pause(std::string& s) { // The game quits when its fade 
 </dialog>
 )gum";
     const std::string actions=R"lua(function PortManual()
+    gRoot:GetTag("dlg_port_manual"):SetAttribute("label","QUICK SAVE ["..ceTrace("PORTjsavekey").."]   QUICK LOAD ["..ceTrace("PORTjloadkey").."]")
     gMenu:DoAction("dialog(dlg_port_manual, optionsscript, PortManualClose)")
 end
 function PortManualClose(e)
@@ -979,6 +995,28 @@ static void manual_probe_time(PPUContext& ctx, u8* base) {
     // once play has started, with a complete native checkpoint to preserve.
     bool arriving=false;
     const bool waiting=!inside && probe_stage_now()==ManualRoute::Waiting;
+    // Consume a press once, even if this frame rejects it. Never carry a
+    // menu or cutscene press forward to the next playable section.
+    if (!inside && quick_edge.load()) {
+        const u64 edge=quick_edge.exchange(0);
+        const int op=(int)(edge & 3);
+        if (op && GetTickCount64()-(edge>>2)<250 && probe_route.load()==ManualRoute::Idle &&
+            !manual_restore_cover() && !manual_probe_request.load() && !manual_probe_disk_pending.load() &&
+            kz3_in_game() && kz3_mouse_for_view() && manual_probe_solo(ctx) && kz3_player() && kz3_soldier()) {
+            if (op==2 && probe_row(quick_slot)[0]!='V') {
+                rsx::show_manual_notice(10);
+            } else if (fs_archive_quiet_ms()<=1000) {
+                rsx::show_manual_notice(op==1 ? 7 : 8);
+            } else {
+                manual_selected_slot=quick_slot;
+                manual_probe_world=manual_probe_game();
+                manual_probe_since=GetTickCount64();
+                if (op==2) manual_cover_until=GetTickCount64()+5000;
+                manual_probe_request=op;
+                kz_log("manual saves: quick %s requested",op==1 ? "save":"load");
+            }
+        }
+    }
     if (waiting) {
         static thread_local u64 next_report=0;
         const u64 now=GetTickCount64();
