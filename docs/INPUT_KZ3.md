@@ -393,7 +393,7 @@ candidates +0x48 0x619A28, +0x5C 0x6196F8).
 - **D-pad, keyboard.** Hints name SelectUp, Down, Left, Right (71 to 74), which the game never listens to. `meant()` gives what the d-pad does there: up is the sniper's zoom where the hint speaks of zooming (`hint_zooms`), else the way to the objective; down, left, right are the weapons.
   "Press the Right button [..]" loses "the Right button" beside a key, in all languages (`hint_no_dpad`; checked by tests/text/run_kz3.sh against the archive). LandVehicleResetCamera (48, square) has the RELOAD key now.
 - **D-pad, Xbox.** The four pictures on the sheet are drawn over (`xbox_caps`), menus write [UP], [LEFT/RIGHT].. .
-- **CO-OP with one PS4/PS5 and one Xbox controller** (`pads_differ`): the prompts of both followed whoever pressed last. Now the sheet keeps the game's pictures, the Xbox ones stand below it, and each player gets his own (`pad_key`). One picture for both remains: the tab on the grenades.
+- **CO-OP with different controllers**. AUTO follows each player's layout for button hints, including Xbox, Nintendo, Steam Deck and PlayStation. The sheet keeps the PlayStation pictures when present, otherwise it shows the first player's layout. The second layout uses separate pictures (`pad_key`). The grenade tab remains shared. A manual icon choice applies to both players.
   Tests: KZ_PAD_KINDS=1 or 2 (who has the Xbox one), KZ_HINT_TEST="=text with [ICON ..]".
 
 ## The mouse read just in time (29 December 2026)

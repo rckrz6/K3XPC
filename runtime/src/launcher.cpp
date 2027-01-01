@@ -89,7 +89,7 @@ struct Ui {
     float need = 300, bar_y = -1; double bar_at = 0; double cost = 0, cost_glow = 0, cost_wait = 0; int cost_n = 0, page_n = 0; // need: how high the panel has to be; bar_y: where the brackets are on their way to the chosen entry. KZ_LAUNCHER_COST
     static double now() { static const double f = [] { LARGE_INTEGER q; QueryPerformanceFrequency(&q); return (double)q.QuadPart; }(); LARGE_INTEGER c; QueryPerformanceCounter(&c); return c.QuadPart / f; }
     void drop_layers() { field = {}; page_layer = {}; glow_picture = {}; drawn_key.clear(); }
-    WORD pad_last = 0; float stick_last = 0; double pad_look[4]{}; std::wstring own_version = wide(updater_own_version());
+    WORD pad_last = 0; float stick_last = 0; bool nintendo_labels = false; double pad_look[4]{}; std::wstring own_version = wide(updater_own_version());
 
     void font(Com<IDWriteTextFormat>& f, const wchar_t* family, float size, DWRITE_FONT_WEIGHT w, DWRITE_TEXT_ALIGNMENT a = DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_FONT_STRETCH st = DWRITE_FONT_STRETCH_NORMAL) {
         dw->CreateTextFormat(family, nullptr, w, DWRITE_FONT_STYLE_NORMAL, st, size, L"en-us", f.put()); f->SetTextAlignment(a); f->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
@@ -265,7 +265,7 @@ struct Ui {
     // Everything the page shows that can change: another key, another page
     std::wstring page_key() {
         std::wstring k; auto add = [&](auto v) { k += std::to_wstring((long long)v); k += L' '; }; RECT cr; GetClientRect(hwnd, &cr); SYSTEMTIME st; GetLocalTime(&st);
-        add(cr.right); add(cr.bottom); add(st.wMinute); add(focus); add(by_pad); add(films_ask); k += films_said; add((int)updater.state.load()); add(asked); if (updater.busy()) add((uint64_t)updater.got / 500000); if (build) { add((int)build->stage.load()); add(build->done.load()); add(build->total.load()); }
+        add(cr.right); add(cr.bottom); add(st.wMinute); add(focus); add(by_pad); add(nintendo_labels); add(films_ask); k += films_said; add((int)updater.state.load()); add(asked); if (updater.busy()) add((uint64_t)updater.got / 500000); if (build) { add((int)build->stage.load()); add(build->done.load()); add(build->total.load()); }
         for (auto& b : buttons) k += b.label + L'|'; std::lock_guard g(info_lock); add((int)info.status); if (info.status == Status::joining && joining) add(joining->done / 50000000); if (info.status == Status::building) add((GetTickCount64() - build_started) / 1000); k += info.folder.wstring() + L'|' + info.iso.wstring() + L'|' + info.update.wstring() + L'|' + info.data.wstring() + L'|' + data_folder.wstring() + L'|' + wide(info.detail) + wide(info.note); return k;
     }
     bool changed() { return page_key() != drawn_key; }
@@ -358,7 +358,8 @@ struct Ui {
         }
         need = y + 12 - box.top;
         line({ 64, H - 60 }, { W - 64, H - 60 }, RED, .35f);
-        text(by_pad ? std::wstring(L"\x2191 \x2193  CHOOSE      \x24B6  SELECT      \x24B7  ") + (films_ask ? L"BACK" : L"QUIT") : std::wstring(L"\x2191 \x2193  CHOOSE      ENTER  SELECT      ESC  ") + (films_ask ? L"BACK" : L"QUIT"), f_sub, { 64, H - 48, 640, H - 24 }, 0xFFB09A);
+        const wchar_t* buttons_hint = !by_pad ? L"ENTER  SELECT      ESC  " : nintendo_labels ? L"\x24B7  SELECT      \x24B6  " : L"\x24B6  SELECT      \x24B7  ";
+        text(std::wstring(L"\x2191 \x2193  CHOOSE      ") + buttons_hint + (films_ask ? L"BACK" : L"QUIT"), f_sub, { 64, H - 48, 640, H - 24 }, 0xFFB09A);
         { const std::wstring own = L"K3XPC needs your own copy of the game. It ships nothing of it."; text(own, f_small, { W - 64 - measure(own, f_small, 2000).width - 2, H - 49, W - 60, H - 24 }, 0xD79F8D); }
     }
     bool make_target() {
@@ -385,21 +386,31 @@ struct Ui {
     void pad() {
         XINPUT_STATE s; WORD held = 0; float sx = 0; const double now_s = now();
         for (DWORD u = 0; u < 4; u++) if (now_s < pad_look[u]) continue; else if (XInputGetState(u, &s) != ERROR_SUCCESS) pad_look[u] = now_s + 1.5; else { held |= s.Gamepad.wButtons; if (std::abs(s.Gamepad.sThumbLX) > std::abs(sx)) sx = s.Gamepad.sThumbLX; } // asking for a controller that is not there is slow: every 1.5 s
+        // Settings are loaded after the launcher. Follow the pad that navigated it.
+        int button_pad = -1, stick_pad = -1; // -1 denotes native XInput
         for (int i = 0; i < 4; ++i) {
             PadState p;
             if (!sdl_pad_read(i, p)) continue;
+            const WORD before = held;
             if (p.d1 & 16) held |= XINPUT_GAMEPAD_DPAD_UP;
             if (p.d1 & 32) held |= XINPUT_GAMEPAD_DPAD_RIGHT;
             if (p.d1 & 64) held |= XINPUT_GAMEPAD_DPAD_DOWN;
             if (p.d1 & 128) held |= XINPUT_GAMEPAD_DPAD_LEFT;
             if (p.d2 & 64) held |= XINPUT_GAMEPAD_A;
             if (p.d2 & 32) held |= XINPUT_GAMEPAD_B;
+            if (held & ~before & ~pad_last) button_pad = i;
             const float x = float((int(p.lx) - 128) * 256);
-            if (std::abs(x) > std::abs(sx)) sx = x;
+            if (std::abs(x) > std::abs(sx)) { sx = x; stick_pad = i; }
         }
-        const WORD down = held & ~pad_last; pad_last = held; if (down || std::abs(sx) > 16000) by_pad = true;
+        const WORD down = held & ~pad_last; pad_last = held;
+        const float st = sx > 16000 ? 1.f : sx < -16000 ? -1.f : 0.f;
+        if (down || (st && (!by_pad || st != stick_last))) {
+            const int source = down ? button_pad : stick_pad;
+            nintendo_labels = source >= 0 && sdl_pad_switch_layout(source);
+            by_pad = true;
+        }
         if (down & (XINPUT_GAMEPAD_DPAD_LEFT | XINPUT_GAMEPAD_DPAD_UP)) move(-1); if (down & (XINPUT_GAMEPAD_DPAD_RIGHT | XINPUT_GAMEPAD_DPAD_DOWN)) move(1);
-        const float st = sx > 16000 ? 1.f : sx < -16000 ? -1.f : 0.f; if (st != stick_last && st) move((int)st); stick_last = st;
+        if (st != stick_last && st) move((int)st); stick_last = st;
         if (down & XINPUT_GAMEPAD_A) activate(); if (down & XINPUT_GAMEPAD_B) back();
     }
 };

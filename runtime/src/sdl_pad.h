@@ -4,10 +4,11 @@
 
 void sdl_pad_start(); // call on the main thread before the launcher
 void sdl_pad_shutdown();
-int sdl_pad_count();
+// Pass the current number of native pads when assigning ports or routing rumble.
+int sdl_pad_count(int native_count = -1);
 bool sdl_pad_switch_layout(int index);
-bool sdl_pad_has_motion(int index); // physical sensors, independent of icon style or gyro setting
-bool sdl_pad_read(int index, PadState& out);
+// The layout and out.motion describe the same sample, even during hotplug.
+bool sdl_pad_read(int index, PadState& out, bool* switch_layout = nullptr, int threshold = 0);
 bool sdl_pad_rumble(int index, uint8_t small_motor, uint8_t large_motor);
 void sdl_pad_stop_rumble();
 

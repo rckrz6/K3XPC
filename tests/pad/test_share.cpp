@@ -10,7 +10,7 @@ static int all, bad;
 typedef PadShare::Set Set; constexpr auto of = PadShare::of; constexpr int N = PadShare::FNS;
 static constexpr Set FOOT = of({ 0, 1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 12, 13, 14, 15, 17, 18, 19, 20, 21, 23, 24, 78, 79, 80 }), VALVE = of({ 6, 30, 31 }), GUN = of({ 2, 6, 10, 11, 12, 24, 62, 63, 66 }), GUN2 = of({ 2, 6, 10, 11, 12, 24, 63, 64, 65 }), CAR = of({ 24, 33, 34, 35, 36, 42, 43, 44, 47, 48 }), EXO = of({ 24, 42, 56, 57, 58, 60, 61 });
 static const PadLayout game = pad_first_layout();
-bool pad_game_layout(PadLayout&) { return false; } bool pad_xbox_prompts() { return false; } bool pad_deck_prompts() { return false; } const char* tr(const char* e) { return e; } const char* tr(const char* e, int) { return e; }
+bool pad_game_layout(PadLayout&) { return false; } int pad_prompt_mode() { return 0; } bool pad_xbox_prompts() { return false; } bool pad_deck_prompts() { return false; } const char* tr(const char* e) { return e; } const char* tr(const char* e, int) { return e; }
 #include <filesystem>
 std::filesystem::path fs_user_root() { return "build/tests/pad/user"; } void kz_log(const char*, ...) {}
 static bool eq(Set a, Set b) { return a.lo == b.lo && a.hi == b.hi; }

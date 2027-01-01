@@ -919,7 +919,7 @@ const ArchiveOverlay* port_menu_overlay(const std::filesystem::path& file) {
 
 // ---- the script function. ceTrace does nothing in the retail game; here "PORTD" tells whether left or right was pressed, "PORTX" whether the cut scene warning is due, "PORTU" undoes UNLOCKED, "PORTG2" moves row 2 of the graphics page that way, "PORTT2" is its text and "PORTR" puts the angles back.
 void movie_can_skip(); void movie_k3_page(int n); // movie_pause.cpp
-bool pad_xbox_prompts(); // input.cpp
+bool pad_xbox_prompts(); int pad_prompt_mode(); // input.cpp
 static const char* pc_page = "disp", * tro_page = nullptr; // which page of PC SETTINGS, and of TROPHIES, was opened last
 static void trace_call(PPUContext& ctx, u8* base) { // "PORTK5": row 5 of the controls is pressed, "PORTV5": its value as text, "PORTC": did one change, "PORTS0.2" and "PORTs": mouse sensitivity
     // The script library's own functions: lua_tolstring, lua_pushstring, lua_pushboolean. Killzone 3's were read from its math and string helpers
@@ -948,7 +948,10 @@ static void trace_call(PPUContext& ctx, u8* base) { // "PORTK5": row 5 of the co
     case 'M': { const int r = atoi(t + 5); if (r == -1) { text = tr("MOUSE AND KEYBOARD"); pc_page = "keys"; } else if (r >= 0 && r < ROW_COUNT) text = tr(kbm_row_label(r)); break; } case 'N': { const int r = t[5] - '0'; if (r >= 0 && r < SLIDE_COUNT) text = tr(kbm_slider_label(r)); break; } // Killzone 3's MOUSE AND KEYBOARD: the names of its rows and sliders
     case 'E': { // "PORTEPress Start": the text for the title screen, again and again
         std::string w = t + 5, u = w; for (char& c : u) c = (char)toupper((unsigned char)c); const size_t at = u.find("START"); if (at == u.npos) { if (static std::string said; said != w) { said = w; kz_log("port menu: the title screen's text \"%s\" has no START", w.c_str()); } ctx.r[3] = 0; return; }
-        text = kbm_active() ? (w == "Press Start" ? std::string("Press ENTER to start") : w.replace(at, 5, "ENTER")) : pad_xbox_prompts() ? (w == "Press Start" ? std::string("Press MENU to start") : w.replace(at, 5, "MENU")) : w; if (static std::string said; said != text) { said = text; kz_log("start screen: %s", text.c_str()); } break; } // the user's wording; other languages keep their own sentence, a PS4 or PS5 controller the game's own text
+        const int mode = kbm_active() ? 1 : pad_prompt_mode();
+        const char* button = mode == 1 ? "ENTER" : mode == 3 ? "+" : "MENU";
+        text = !mode ? w : w == "Press Start" ? std::string("Press ") + button + " to start" : w.replace(at, 5, button);
+        if (static std::string said; said != text) { said = text; kz_log("start screen: %s", text.c_str()); } break; } // the user's wording; other languages keep their own sentence, a PS4 or PS5 controller the game's own text
     case 'W': { std::string w = t + 5; if (!warning_says_pc(w)) { kz_log("port menu: the warning keeps its words: %s", w.c_str()); ctx.r[3] = 0; return; } text = w; kz_log("port menu: the warning speaks of the PC: ..%s", w.c_str() + (w.size() > 90 ? w.size() - 90 : 0)); break; }
     case 'O': movie_k3_page(atoi(t + 5)); ctx.r[3] = 0; return; // a film of the start opened (1 logo, 2 story, 3 intro) or closed (0): k3_intro
     case 'f': { const int n = atoi(t + 5); if (!n) film_opened = 0; else if (!film_opened) film_opened = kbm_now(); if (film_state.exchange(n) != n) kz_log("film: %s%s", n == 0 ? "its page closed" : n == 1 ? "plays" : n == 2 ? "paused, still loading" : "paused, can be skipped", n && !kz3_film_on() ? " (the engine names no film)" : ""); ctx.r[3] = 0; return; } // k3_film

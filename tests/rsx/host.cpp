@@ -53,7 +53,10 @@ std::filesystem::path fs_disc_root() { return {}; }
 float picture_shape() { return 16 / 9.f; }
 void timeline(const char*, u32, u32) {}
 void thread_critical() {} void thread_role(char) {} // placement.cpp: no game threads here
-bool pad_xbox_prompts() { return false; }
+int pad_prompt_mode() { return 0; }
+#if KZ_GAME == 3 && defined(_WIN32)
+bool manual_restore_cover() { return false; }
+#endif
 u64 host_flips; u64 gcm_flips() { return host_flips; }                 // counted by whoever sends the flips (tools/rsxreplay): KZ_GPU_PASSES divides by them
 void display_window(void*) {}
 // no trophies here: the thread that paints their pop-ups waits for ever

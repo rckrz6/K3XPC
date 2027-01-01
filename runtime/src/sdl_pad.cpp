@@ -40,14 +40,16 @@ struct Device {
     SDL_JoystickID id;
     SDL_Gamepad* pad;
     bool switch_layout;
-    bool motion = false;
+    bool sensors_enabled = false;
     uint8_t small_motor = 0, large_motor = 0;
     ULONGLONG next_rumble = 0;
+    PadTriggerGate triggers{};
 };
 std::mutex mutex;
 Api api;
 HMODULE module = nullptr;
 std::vector<Device> devices;
+int native_ports = -1;
 ULONGLONG next_scan = 0;
 
 // A bounded rumble effect is renewed while the game is polling. On disconnect or shutdown
@@ -60,16 +62,26 @@ bool send_rumble(Device& d, ULONGLONG now) {
     return ok;
 }
 
+void stop_rumble(Device& d) {
+    if (!d.small_motor && !d.large_motor) return;
+    d.small_motor = d.large_motor = 0;
+    api.SDL_RumbleGamepad(d.pad, 0, 0, 0);
+}
+
 void update_locked() {
     if (!module) return;
     api.SDL_UpdateGamepads();
     const auto now = GetTickCount64();
+    bool shifted = false;
     for (auto i = devices.begin(); i != devices.end();) {
         if (!api.SDL_GamepadConnected(i->pad)) {
             api.SDL_CloseGamepad(i->pad);
             i = devices.erase(i);
+            shifted = true;
         } else {
-            if ((i->small_motor || i->large_motor) && now >= i->next_rumble) send_rumble(*i, now);
+            // A lower SDL slot disappeared. Its successors now own different ports.
+            if (shifted) stop_rumble(*i);
+            else if ((i->small_motor || i->large_motor) && now >= i->next_rumble) send_rumble(*i, now);
             ++i;
         }
     }
@@ -140,42 +152,47 @@ void sdl_pad_shutdown() {
         api.SDL_CloseGamepad(d.pad);
     }
     devices.clear();
+    native_ports = -1;
     api.SDL_Quit();
     FreeLibrary(module);
     module = nullptr;
     api = {};
 }
 
-int sdl_pad_count() {
+int sdl_pad_count(int native_count) {
     std::lock_guard lock(mutex);
-    update_locked();
+    // Native pads precede SDL. If that offset changes, the game's next
+    // stop command goes to a different controller, so drop stale renewals now.
+    if (native_count >= 0 && native_count != native_ports) {
+        for (auto& d : devices) stop_rumble(d);
+        native_ports = native_count;
+    }
+    if (GetTickCount64() >= next_scan) update_locked();
     return int(devices.size());
 }
 
 bool sdl_pad_switch_layout(int index) {
     if (index < 0) return false;
     std::lock_guard lock(mutex);
-    update_locked();
     return size_t(index) < devices.size() && devices[index].switch_layout;
 }
 
-bool sdl_pad_has_motion(int index) {
+bool sdl_pad_read(int index, PadState& p, bool* switch_layout, int threshold) {
+    if (switch_layout) *switch_layout = false;
     if (index < 0) return false;
     std::lock_guard lock(mutex);
+    if (size_t(index) >= devices.size() && GetTickCount64() < next_scan) return false;
     update_locked();
-    return size_t(index) < devices.size() && devices[index].motion;
-}
-
-bool sdl_pad_read(int index, PadState& p) {
-    std::lock_guard lock(mutex);
-    update_locked();
-    if (index < 0 || size_t(index) >= devices.size()) return false;
-    auto* pad = devices[index].pad;
+    if (size_t(index) >= devices.size()) return false;
+    auto& d = devices[index];
+    if (switch_layout) *switch_layout = d.switch_layout;
+    auto* pad = d.pad;
     const auto b = [&](SDL_GamepadButton button) { return api.SDL_GetGamepadButton(pad, button); };
     const auto a = [&](SDL_GamepadAxis axis) { return int(api.SDL_GetGamepadAxis(pad, axis)); };
     p = sdl_map_pad(b, a);
+    d.triggers.apply(p, threshold);
     float acc[3]{}, gyro[3]{};
-    const bool real_motion = gfx_get(GFX_GYRO) != 0 && devices[index].motion && api.SDL_GetGamepadSensorData(pad, SDL_SENSOR_ACCEL, acc, 3) &&
+    const bool real_motion = gfx_get(GFX_GYRO) != 0 && d.sensors_enabled && api.SDL_GetGamepadSensorData(pad, SDL_SENSOR_ACCEL, acc, 3) &&
         api.SDL_GetGamepadSensorData(pad, SDL_SENSOR_GYRO, gyro, 3) && sdl_map_motion(p, acc, gyro);
     if (!real_motion && (p.d2 & 12) == 12) pad_tilt(p, a(SDL_GAMEPAD_AXIS_LEFTX) / 32768.0f);
     return true;
@@ -192,20 +209,19 @@ bool sdl_pad_rumble(int index, uint8_t small_motor, uint8_t large_motor) {
 
 void sdl_pad_stop_rumble() {
     std::lock_guard lock(mutex);
-    for (auto& d : devices) {
-        d.small_motor = d.large_motor = 0;
-        send_rumble(d, GetTickCount64());
-    }
+    for (auto& d : devices) stop_rumble(d);
 }
 
 #else
 // The existing build needs no SDL SDK or runtime DLL unless explicitly enabled.
 void sdl_pad_start() {}
 void sdl_pad_shutdown() {}
-int sdl_pad_count() { return 0; }
+int sdl_pad_count(int) { return 0; }
 bool sdl_pad_switch_layout(int) { return false; }
-bool sdl_pad_has_motion(int) { return false; }
-bool sdl_pad_read(int, PadState&) { return false; }
+bool sdl_pad_read(int, PadState&, bool* switch_layout, int) {
+    if (switch_layout) *switch_layout = false;
+    return false;
+}
 bool sdl_pad_rumble(int, uint8_t, uint8_t) { return false; }
 void sdl_pad_stop_rumble() {}
 #endif

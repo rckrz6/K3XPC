@@ -18,7 +18,7 @@ static std::mutex start_lock; bool sdl_start(SDL_InitFlags what) {
 static uint16_t ps3_axis(float v) { return (uint16_t)std::clamp((int)std::lround(512.0f + v), 0, 1023); }
 void pad_tilt(PadState& s, float t) { const float a = std::clamp(t, -1.0f, 1.0f) * 1.5707963f; s.sx = ps3_axis(113.0f * std::sin(a)); s.sy = ps3_axis(-113.0f * std::cos(a)); }
 
-struct Pad { SDL_JoystickID id; SDL_Gamepad* g; const char* kind; PadState st; uint8_t small = 0, large = 0; bool changed = false; uint64_t sent = 0; bool deck = false, senses = false, nintendo = false; }; // deck: a Steam Deck's own controls or a Steam Controller of 2026
+struct Pad { SDL_JoystickID id; SDL_Gamepad* g; const char* kind; PadState st; uint8_t small = 0, large = 0; bool changed = false; uint64_t sent = 0; bool deck = false, senses = false, nintendo = false; PadTriggerGate triggers{}; }; // deck: a Steam Deck's own controls or a Steam Controller of 2026
 static std::mutex lock; static std::vector<Pad> pads;
 static const char* kind_of(SDL_Gamepad* g) { switch (SDL_GetGamepadType(g)) { case SDL_GAMEPAD_TYPE_PS3: return "PS3"; case SDL_GAMEPAD_TYPE_PS4: return "PS4"; case SDL_GAMEPAD_TYPE_PS5: return "PS5"; default: return nullptr; } }
 static void read(Pad& p) {
@@ -48,8 +48,8 @@ static void pads_main() {
 void ds4_start() { static std::once_flag o; std::call_once(o, [] { std::thread(pads_main).detach(); for (int i = 0; i < 100; i++) { { std::lock_guard g(lock); if (!pads.empty()) return; } SDL_Delay(5); } }); } // the first look takes a moment; the game asks what is there right away
 static Pad* at(int i, bool ps) { for (auto& p : pads) if ((p.kind != nullptr) == ps && !i--) return &p; return nullptr; }
 static int count(bool ps) { std::lock_guard g(lock); int n = 0; for (auto& p : pads) n += (p.kind != nullptr) == ps; return n; }
-static bool get(int i, bool ps, PadState& s) { std::lock_guard g(lock); const Pad* p = at(i, ps); if (!p) return false; s = p->st; return true; }
+static bool get(int i, bool ps, PadState& s, int threshold) { std::lock_guard g(lock); Pad* p = at(i, ps); if (!p) return false; s = p->st; p->triggers.apply(s, threshold); return true; }
 static void shake(int i, bool ps, uint8_t small, uint8_t large) { std::lock_guard g(lock); if (Pad* p = at(i, ps)) { p->changed |= p->small != small || p->large != large; p->small = small; p->large = large; } }
-int ds4_count() { return count(true); } bool ds4_get(int i, PadState& s) { return get(i, true, s); } void ds4_rumble(int i, uint8_t small, uint8_t large) { shake(i, true, small, large); } const char* ds4_kind(int i) { std::lock_guard g(lock); const Pad* p = at(i, true); return p ? p->kind : nullptr; }
+int ds4_count() { return count(true); } bool ds4_get(int i, PadState& s, int threshold) { return get(i, true, s, threshold); } void ds4_rumble(int i, uint8_t small, uint8_t large) { shake(i, true, small, large); } const char* ds4_kind(int i) { std::lock_guard g(lock); const Pad* p = at(i, true); return p ? p->kind : nullptr; }
 int xpad_kind(int i) { std::lock_guard g(lock); const Pad* p = at(i, false); return p && p->deck ? 3 : p && p->nintendo ? 4 : 2; } bool steam_deck_pad() { std::lock_guard g(lock); return std::any_of(pads.begin(), pads.end(), [](const Pad& p) { return p.deck && !p.senses; }); }
-bool xpad_has_motion(int i) { std::lock_guard g(lock); const Pad* p = at(i, false); return p && p->senses; } int xpad_count() { return count(false); } bool xpad_get(int i, PadState& s) { return get(i, false, s); } void xpad_rumble(int i, uint8_t small, uint8_t large) { shake(i, false, small, large); }
+int xpad_count() { return count(false); } bool xpad_get(int i, PadState& s, int threshold) { return get(i, false, s, threshold); } void xpad_rumble(int i, uint8_t small, uint8_t large) { shake(i, false, small, large); }

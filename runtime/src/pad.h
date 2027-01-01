@@ -1,5 +1,6 @@
 // Host controllers, in PS3 terms. Buttons use the cellPad bit layout; sensors are in PS3 units (512 = zero, 113 per g, 123 per 90 deg/s).
 #pragma once
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 
@@ -9,6 +10,26 @@ struct PadState {
     uint8_t l2 = 0, r2 = 0;
     uint16_t sx = 512, sy = 399, sz = 512, sg = 512; // accelerometer x/y/z and yaw gyro
     bool motion = false;                             // sensors come from real hardware
+};
+
+// Owned by a single live controller, never by its position in the port list.
+// Apply to a copy of the raw state, under the controller's existing lock.
+struct PadTriggerGate {
+    int percent = 0;
+    bool left = false, right = false;
+    static constexpr bool down(int raw, int threshold, bool held) {
+        const int gap = std::clamp((threshold + 2) / 4, 2, 5);
+        return held ? raw * 100 > (threshold - gap) * 255 : raw * 100 >= threshold * 255;
+    }
+    constexpr void apply(PadState& p, int threshold) {
+        if (!threshold) return; // raw reads for launcher, diagnostics and other games
+        if (percent != threshold) { percent = threshold; left = right = false; }
+        left = down(p.l2, percent, left);
+        right = down(p.r2, percent, right);
+        if (!left) p.l2 = 0;
+        if (!right) p.r2 = 0;
+        p.d2 = uint8_t((p.d2 & ~3) | (left ? 1 : 0) | (right ? 2 : 0));
+    }
 };
 
 // DualShock 4. Calibration comes from the controller's own factory data.
@@ -26,7 +47,7 @@ int kz3_paused_by();                                 // who asked for the pause 
 
 void ds4_start();                                    // begins looking for PS4 and PS5 controllers; they may come and go
 int ds4_count();
-bool ds4_get(int index, PadState& out);              // index counts connected controllers
+bool ds4_get(int index, PadState& out, int threshold = 0); // index counts connected controllers
 void ds4_rumble(int index, uint8_t small_on, uint8_t large);
 const char* ds4_kind(int index);                     // "PS4" or "PS5", nullptr when there is no such controller
 

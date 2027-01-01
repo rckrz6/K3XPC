@@ -1,5 +1,6 @@
 // Controller-free mapping tests; no SDL DLL or import library needed.
 #include "../../runtime/src/sdl_pad_map.h"
+#include "../../runtime/src/pad_prompts.h"
 #include "../../runtime/src/port_settings.h"
 #include <limits>
 #include <array>
@@ -20,6 +21,17 @@ int main() {
           pad_icon_override(2) == 0 && pad_icon_override(3) == 3 &&
           pad_icon_override(-1) == -1 && pad_icon_override(99) == -1, "button icon preference");
     auto p = read();
+    for (int first : {0, 2, 3, 5}) {
+        check(!split_pad_prompts(first, -1).mixed() && !split_pad_prompts(-1, first).mixed(), "one controller");
+        for (int second : {0, 2, 3, 5}) {
+            const auto pair = split_pad_prompts(first, second);
+            check(pair.mixed() == (first != second), "split-screen layout detection");
+            if (!pair.mixed()) continue;
+            check(pair.mode(0) == first && pair.mode(1) == second, "per-player layout");
+            check(pair.extra != 0 && pair.redirect(0, first) != pair.redirect(1, second), "only alternate player redirected");
+            check(!pair.redirect(0, 1) && !pair.redirect(1, 1), "keep keyboard prompts");
+        }
+    }
     check(!p.d1 && !p.d2 && p.lx == 128 && p.ly == 128 && p.rx == 128 && p.ry == 128 &&
           !p.l2 && !p.r2 && !p.motion, "neutral axes, buttons, and sensors");
     const SDL_GamepadButton d1[] = {SDL_GAMEPAD_BUTTON_BACK, SDL_GAMEPAD_BUTTON_LEFT_STICK,
@@ -63,6 +75,21 @@ int main() {
     axes[SDL_GAMEPAD_AXIS_RIGHT_TRIGGER] = 3800;
     p = read();
     check(p.l2 == 0 && p.r2 < 31 && p.d2 == 0, "trigger clamp and dead threshold");
+    // Work from SDL axis samples, including values below its raw digital cutoff.
+    PadTriggerGate first_pad{}, replacement{};
+    axes[SDL_GAMEPAD_AXIS_RIGHT_TRIGGER] = 5200;
+    p = read(); first_pad.apply(p, 15);
+    check(p.r2 == 40 && p.d2 == 2, "right trigger presses above 15 percent");
+    axes[SDL_GAMEPAD_AXIS_RIGHT_TRIGGER] = 4200;
+    p = read(); first_pad.apply(p, 15);
+    check(p.r2 == 32 && p.d2 == 2, "held trigger stays on in release band");
+    p = read(); replacement.apply(p, 15);
+    check(!p.r2 && !p.d2, "replacement controller starts released");
+    p = read(); first_pad.apply(p, 60);
+    check(!p.r2 && !p.d2, "a higher threshold clears an old press");
+    axes[SDL_GAMEPAD_AXIS_RIGHT_TRIGGER] = 3000;
+    p = read(); replacement.apply(p, 8);
+    check(p.r2 == 23 && p.d2 == 2, "low threshold can activate below raw cutoff");
     std::printf("%s\n", failed ? "SDL pad mapping failed" : "SDL pad mapping passed");
     return failed ? 1 : 0;
 }

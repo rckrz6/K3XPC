@@ -7,6 +7,7 @@
 #include "kbm_state.h"
 #include "pad_map.h"
 #include "pad.h"
+#include "pad_prompts.h"
 #include "port_settings.h"
 #include "port_text.h"
 #include "services.h"
@@ -26,9 +27,6 @@ static bool non_ps_mode(int m) { return m == 2 || m == 3 || m == 5; }
 // Steam Deck's shoulder/stick names and uncoloured face buttons, independent of Nintendo.
 static const char* pad_name(const char* t, int mode) { if (mode != 5) return t; static const char* const other[][2] = { { "LB", "L1" }, { "RB", "R1" }, { "LT", "L2" }, { "RT", "R2" }, { "LS", "L3" }, { "RS", "R3" } }; for (auto& o : other) if (!strcmp(t, o[0])) return o[1]; return t; }
 static u32 pad_color(u32 c, int mode) { return mode == 5 ? 0xDCDCDC : c; }
-bool pad_motion_prompts(); // current controller supports motion and gyro is enabled
-bool pad_other_motion_prompts(); // other controller in mixed split-screen
-int pad_other_prompt_mode(); // non-Sony controller in mixed split screen
 #define HOOK(a) PPU_FUNC(orig_##a); PPU_FUNC(sub_##a)
 static bool mem_ok(u32 a) { return a >= 0x10000 && a < 0xE0000000 && !(a & 3); }
 template <class... A> static u32 guest(PPUContext& ctx, u8* base, PPUFunc* f, A... a) { PPUContext c = ctx; c.r[1] -= 0x200; int i = 3; ((c.r[i++] = a), ...); f(c, base); return (u32)c.r[3]; } // a call out of the engine's own flow
@@ -59,16 +57,19 @@ static std::atomic<u32> the_sheet{ 0 };
 static int prompt_mode() { static const char* e = getenv("KZ_PROMPTS"); if (e && !strcmp(e, "keys")) return 1; if (e && !strcmp(e, "pad=ps")) return kbm_active() ? 1 : 0; if (e && *e) return pad_prompt_mode(); return kbm_active() ? 1 : pad_prompt_mode(); }
 // CO-OP in split screen with keyboard, mouse and one controller: hints show each player what he has in his hands. The sheet carries the controller's buttons all the while; the key caps are beside them. A menu follows the device used last.
 static thread_local u32 asks_for;                                      // the player whose hint or HUD asks for a picture: 0 or 1
-static int pad_mode() { return pad_prompt_mode(); }
-int pads_differ(); // input.cpp: one native Sony controller and one other controller
-int pad_prompt_override(); // -1 for automatic icons
-static int prompt_pads_differ() { return pad_prompt_override() < 0 ? pads_differ() : 0; }
-static bool prompt_has_motion(int mode) {
-    if (prompt_pads_differ()) return mode == 0 ? gfx_get(GFX_GYRO) != 0 : pad_other_motion_prompts();
-    return pad_motion_prompts();
+static int prompt_mode_of(u32 player) {
+    if (!kz3_split()) return prompt_mode();
+    const auto pair = pad_prompt_pair();
+    if (pair.mixed()) return player == 0 && kbm_active() ? 1 : pair.mode((int)player);
+    return player == 1 ? pad_prompt_mode() : pad_seated() ? 1 : prompt_mode();
 }
-static int prompt_mode_of(u32 player) { if (!kz3_split()) return prompt_mode(); if (const int x = prompt_pads_differ()) return player == 0 && kbm_active() ? 1 : (int)player == x - 1 ? pad_other_prompt_mode() : 0; return player == 1 ? pad_mode() : pad_seated() ? 1 : prompt_mode(); }
-static int sheet_mode() { const int m = prompt_pads_differ() ? 0 : pad_seated() ? pad_mode() : prompt_mode(); return m || !pad_custom() ? m : 4; } // 4: the game's own pictures, but for the tab on the grenades (CUSTOM CONTROLS)
+static bool prompt_has_motion(u32 player) {
+    return pad_motion_prompts(kz3_split() && !pad_seated() && player < 2 ? (int)player : -1);
+}
+static int sheet_mode(const SplitPadPrompts& pair) {
+    const int m = pair.mixed() ? pair.base : pad_seated() ? pad_prompt_mode() : prompt_mode();
+    return m || !pad_custom() ? m : 4;
+}
 u32 kz3_player_of(PPUContext& ctx, u8* base, u32 thing); u32 kz3_player_at(u32 joystick); int kz3_fn_key(int f); int kz3_fn_button(int f); // kz3_input.cpp: the key and the button of an engine action
 enum : int { CAP_MOVE = -1, CAP_LOOK = -2, CAP_WHEEL = -3, CAP_CW = -4, CAP_CCW = -5, CAP_PAD = -100 }; // the movement keys, moving the mouse, its wheel either way, the mouse going round
 static void stf(u32 a, float f) { u32 v; memcpy(&v, &f, 4); st32(P(a), v); }
@@ -94,10 +95,15 @@ static void xbox_caps(std::vector<rsx::KeyCap>& caps, int mode, bool motion) { /
     if (!motion) { add(731, 168, 78, 54, 7, "L"); add(813, 168, 78, 54, 6, "L"); }                                                      // "turn the controller": the left stick with both shoulder buttons held (input.cpp)
 }
 static std::mutex caps_lock; static u32 cap_table, caps_version, caps_sheet; static std::map<int, int> cap_of; static int caps_mode = -1, caps_lang = -1; static u32 caps_made; static bool caps_ok; // key -> index in the table: per cap, 48 bytes of guest memory {four corners u v, width, height}
-static void sheet_caps(u32 ea, int mode) { // caps_lock held
-    const bool both = prompt_pads_differ() != 0; const int other_mode = both ? pad_other_prompt_mode() : 0; const int extra = both ? (other_mode == 3 ? 48 : other_mode == 5 ? 32 : 16) : 0;
-    const bool motion = (non_ps_mode(mode)) && pad_motion_prompts();
-    const bool ps_stick = (mode == 0 || mode == 4) && !pad_motion_prompts() && !both;
+static void sheet_caps(u32 ea) { // caps_lock held
+    const auto pair = pad_prompt_pair();
+    int mode = sheet_mode(pair);
+    const bool both = pair.mixed();
+    const int other_mode = pair.extra;
+    const int extra = both ? (other_mode == 3 ? 48 : other_mode == 5 ? 32 : 16) : 0;
+    const bool base_motion = pad_motion_prompts(both ? 1 - pair.extra_player : -1);
+    const bool motion = non_ps_mode(mode) && base_motion;
+    const bool ps_stick = (mode == 0 || mode == 4) && !base_motion;
     const int motion_key = motion ? 64 : ps_stick ? 128 : 0; mode += extra + motion_key;
     static u32 pad_version; static bool pad_was; if (pad_version != pad_map_version() || pad_was != pad_custom()) { pad_version = pad_map_version(); pad_was = pad_custom(); caps_mode = -1; }
     if ((caps_version == bindings_version && caps_sheet == ea && caps_mode == mode && caps_lang == text_lang())) return; caps_lang = text_lang(); caps_version = bindings_version; caps_sheet = ea; caps_mode = mode; caps_made++; cap_of.clear(); mode -= motion_key;
@@ -120,7 +126,7 @@ static void sheet_caps(u32 ea, int mode) { // caps_lock held
     if (caps_ok) for (size_t i = 0; i < own; i++) { auto& c = caps[i]; const u32 at = cap_table + (u32)i * 48; const float u0 = c.x / 1024.f, v0 = c.y / 512.f, u1 = (c.x + c.w) / 1024.f, v1 = (c.y + c.h) / 512.f; const float uv[8] = { u0, v0, u1, v0, u1, v1, u0, v1 }; for (int n = 0; n < 8; n++) stf(at + n * 4, uv[n]); st32(P(at + 32), c.w); st32(P(at + 36), c.h); }
 }
 void kz3_prompts_poll() { // the window's timer, and every lookup
-    const int m = prompt_mode(); if (const u32 ea = the_sheet; ea) { std::lock_guard g(caps_lock); sheet_caps(ea, sheet_mode()); }
+    const int m = prompt_mode(); if (const u32 ea = the_sheet; ea) { std::lock_guard g(caps_lock); sheet_caps(ea); }
     static std::atomic<int> shown{ -1 }; if (shown.exchange(m) != m) { rsx::icon_caps_show(true); kz_log("prompts: %s", m == 1 ? "keyboard and mouse" : m == 2 ? "Xbox buttons" : m == 3 ? "Nintendo buttons" : m == 5 ? "the Steam Deck's buttons" : "the game's PlayStation buttons"); }
 }
 static void sheet_known(u32 sheet) { sheet_seen(sheet); if (const u32 ea = sheet_texture(sheet); ea && the_sheet.exchange(ea) != ea) kz_log("prompts: the button sheet is at %08X", ea); kz3_prompts_poll(); }
@@ -128,14 +134,15 @@ static bool cap_answer(PPUContext& ctx, u32 sheet, int key, u32 pu, u32 ps) { //
     if (prompt_mode_of(asks_for) != 1 || !key || !mem_ok(pu) || !mem_ok(ps) || !sheet_texture(sheet)) return false; int i; { std::lock_guard g(caps_lock); const auto it = cap_of.find(key); i = caps_ok && (caps_mode == 1 || kz3_split()) && it != cap_of.end() ? it->second : -1; } if (i < 0) return false;
     const u32 at = cap_table + i * 48; st32(P(pu), at); st32(P(ps), ld32(P(at + 32))); st32(P(ps + 4), ld32(P(at + 36))); ctx.r[3] = 0; return true;
 }
-// The Xbox picture for a player who has that controller while the sheet shows the game's (pads_differ): the engine's answer, four corners on the sheet, says which button it is, whatever the player's layout.
+// Only the second layout needs alternate coordinates. The shared sheet already
+// shows the base layout, which can itself be Xbox, Nintendo or Steam Deck.
 static int button_at(u32 sheet, const u32* corners) {
     const u32 n = ld32(P(sheet + 0xC)), rec = ld32(P(sheet + 0x10)), uv = ld32(P(sheet + 0x20)); if (n > 256 || !mem_ok(rec) || !mem_ok(uv)) return -1;
     for (u32 i = 0; i < n; i++) if (const u32 b = ld32(P(rec + i * 0x30)); b < PB_COUNT) { bool same = true; for (int k = 0; k < 8; k++) same &= ld32(P(uv + i * 32 + k * 4)) == corners[k]; if (same) return (int)b; } return -1;
 }
 static int pad_key(u32 sheet, int kind, int id, const u32* corners) { if (kind == 2) return CAP_PAD - PB_COUNT - (id >= 2); const int b = button_at(sheet, corners); return b < 0 ? 0 : CAP_PAD - b; }
 static void pad_answer(PPUContext& ctx, u32 sheet, int kind, int id, u32 pu, u32 ps) { // after the engine's own answer
-    if ((s32)ctx.r[3] == -1 || !non_ps_mode(prompt_mode_of(asks_for)) || !prompt_pads_differ() || !mem_ok(pu) || !mem_ok(ps) || !sheet_texture(sheet)) return; u32 at4[8]; const u32 from = ld32(P(pu)); if (!mem_ok(from)) return; for (int i = 0; i < 8; i++) at4[i] = ld32(P(from + i * 4)); const int key = pad_key(sheet, kind, id, at4); if (!key) return;
+    if ((s32)ctx.r[3] == -1 || !pad_prompt_pair().redirect((int)asks_for, prompt_mode_of(asks_for)) || !mem_ok(pu) || !mem_ok(ps) || !sheet_texture(sheet)) return; u32 at4[8]; const u32 from = ld32(P(pu)); if (!mem_ok(from)) return; for (int i = 0; i < 8; i++) at4[i] = ld32(P(from + i * 4)); const int key = pad_key(sheet, kind, id, at4); if (!key) return;
     std::lock_guard g(caps_lock); const auto it = cap_of.find(key); if (!caps_ok || it == cap_of.end()) return; const u32 at = cap_table + it->second * 48; st32(P(pu), at); st32(P(ps), ld32(P(at + 32))); st32(P(ps + 4), ld32(P(at + 36)));
 }
 bool kz3_skip_asked(); // kz3_cutscene.cpp
@@ -158,8 +165,8 @@ static void icon_button(HintIcon& h) { // the picture of the button that an acti
     for (u32 i = 0; i < n; i++) if ((s32)ld32(P(rec + i * 0x30)) == b) { for (int k = 0; k < 8; k++) h.native[k] = ld32(P(uv + i * 32 + k * 4)); h.native[8] = ld32(P(rec + i * 0x30 + 0x20)); h.native[9] = ld32(P(rec + i * 0x30 + 0x24)); h.has_native = true; return; }
 }
 static void icon_fill(HintIcon& h) { // caps_lock held
-    const int mode = prompt_mode_of(h.player); if (h.mode == mode && h.version == caps_made) return; if (h.version && h.version != caps_made && h.player == (pad_seated() ? 1u : 0u)) icon_button(h); h.mode = mode; h.version = caps_made; int key = mode == 1 ? icon_key(h.kind, h.id, h.extra) : 0; if ((non_ps_mode(mode)) && prompt_pads_differ() && h.has_native) key = pad_key(h.sheet, h.kind, h.id, h.native);
-    if (static const bool plog = getenv("KZ_PROMPT_LOG") != nullptr; plog) kz_log("prompts: picture of %d %d for player %u: mode %d differ %d native %d key %d there %d ok %d", h.kind, h.id, h.player, mode, prompt_pads_differ(), h.has_native, key, (int)cap_of.count(key), caps_ok);
+    const int mode = prompt_mode_of(h.player); if (h.mode == mode && h.version == caps_made) return; if (h.version && h.version != caps_made && h.player == (pad_seated() ? 1u : 0u)) icon_button(h); h.mode = mode; h.version = caps_made; int key = mode == 1 ? icon_key(h.kind, h.id, h.extra) : 0; if (pad_prompt_pair().redirect((int)h.player, mode) && h.has_native) key = pad_key(h.sheet, h.kind, h.id, h.native);
+    if (static const bool plog = getenv("KZ_PROMPT_LOG") != nullptr; plog) kz_log("prompts: picture of %d %d for player %u: mode %d differ %d native %d key %d there %d ok %d", h.kind, h.id, h.player, mode, (int)pad_prompt_pair().mixed(), h.has_native, key, (int)cap_of.count(key), caps_ok);
     const auto it = key ? cap_of.find(key) : cap_of.end();
     if (key && caps_ok && it != cap_of.end()) for (int i = 0; i < 10; i++) st32(P(h.at + i * 4), ld32(P(cap_table + it->second * 48 + i * 4))); else if (h.has_native) for (int i = 0; i < 10; i++) st32(P(h.at + i * 4), h.native[i]);
 }
@@ -195,7 +202,7 @@ HOOK(005B0DF4) { // (context {+0x28 count, +0x2C the "default" pictures, +0x40 t
         std::wstring t; for (u32 i = 0; i < n; i++) { const u8* c = P(old + 0x10 + i * 2); t += (wchar_t)(c[0] << 8 | c[1]); }
         static const char* const said_test = getenv("KZ_HINT_TEST"); const bool whole = said_test && *said_test == '='; if (whole && t.find(L"[ICON ") != t.npos) t = text_wide(said_test + 1); // tests: every hint with a picture is this one, as if it were the game's
         if (t.find(L"[ICON ") != t.npos) {
-            const int mode = prompt_mode_of(asks_for); struct Up { bool was = up_zooms; ~Up() { up_zooms = was; } } up; up_zooms = hint_zooms(t); const std::wstring plain = (mode == 1 && hint_no_dpad(t)) || whole ? t : std::wstring(); const bool stick = mode != 1 && !prompt_has_motion(mode); const char* now = (mode == 1 || stick) ? hint_for_kz3(t, mode == 1) : nullptr;
+            const int mode = prompt_mode_of(asks_for); struct Up { bool was = up_zooms; ~Up() { up_zooms = was; } } up; up_zooms = hint_zooms(t); const std::wstring plain = (mode == 1 && hint_no_dpad(t)) || whole ? t : std::wstring(); const bool stick = mode != 1 && !prompt_has_motion(asks_for); const char* now = (mode == 1 || stick) ? hint_for_kz3(t, mode == 1) : nullptr;
             if (static const char* const test = getenv("KZ_HINT_TEST"); test && *test != '=') now = test; // tests: every hint with a picture says this text of port_text.cpp
             if (log) if (static std::set<std::wstring> said; said.insert(t).second) kz_log("hint: %s%s%s  [text %08X %08X %08X %08X]", text_utf8(t).c_str(), now ? " -> " : "", now ? tr(now) : "", ld32(P(old)), ld32(P(old + 4)), ld32(P(old + 8)), ld32(P(old + 12)));
             if (plog && mem_ok(cx)) if (static bool once; !once) { once = true; const u32 dn = ld32(P(cx + 0x28)), dl = ld32(P(cx + 0x2C)); for (u32 i = 0; i < dn && i < 16 && mem_ok(dl); i++) kz_log("prompts: default %u: %08X %08X %08X %08X", i, ld32(P(dl + i * 16)), ld32(P(dl + i * 16 + 4)), ld32(P(dl + i * 16 + 8)), ld32(P(dl + i * 16 + 12))); }

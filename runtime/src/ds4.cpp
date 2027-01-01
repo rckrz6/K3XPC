@@ -73,6 +73,7 @@ void pad_tilt(PadState& s, float t) {
 
 // ---- devices
 struct Dev {
+    PadTriggerGate triggers;
     HANDLE h = INVALID_HANDLE_VALUE; std::wstring path; bool bt = false, ds5 = false; Ds4Calib cal; std::mutex m; PadState st; bool ready = false, dead = false; uint16_t out_len = 0; uint8_t seq = 0; bool lit = false; // ds5: a DualSense; out_len: its output report's length
     uint8_t small = 0, large = 0; HANDLE wake = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     ~Dev() { if (h != INVALID_HANDLE_VALUE) CloseHandle(h); CloseHandle(wake); }
@@ -148,6 +149,6 @@ static void scan() {
 void ds4_start() { static std::once_flag o; std::call_once(o, [] { scan(); std::thread([] { for (;;) { Sleep(1000); scan(); } }).detach(); }); }
 static std::shared_ptr<Dev> at(int i) { std::lock_guard g(lock); for (auto& d : devs) { std::lock_guard k(d->m); if (d->ready && !i--) return d; } return nullptr; }
 int ds4_count() { std::lock_guard g(lock); int n = 0; for (auto& d : devs) { std::lock_guard k(d->m); n += d->ready; } return n; }
-bool ds4_get(int i, PadState& s) { auto d = at(i); if (!d) return false; std::lock_guard g(d->m); s = d->st; return true; }
+bool ds4_get(int i, PadState& s, int threshold) { auto d = at(i); if (!d) return false; std::lock_guard g(d->m); s = d->st; d->triggers.apply(s, threshold); return true; }
 const char* ds4_kind(int i) { auto d = at(i); return d ? (d->ds5 ? "PS5" : "PS4") : nullptr; }
 void ds4_rumble(int i, uint8_t small, uint8_t large) { if (auto d = at(i)) { { std::lock_guard g(d->m); d->small = small; d->large = large; } SetEvent(d->wake); } }

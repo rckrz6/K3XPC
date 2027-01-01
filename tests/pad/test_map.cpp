@@ -12,7 +12,7 @@
 #define NOMINMAX
 #include <windows.h>
 static PadLayout game; static bool loaded = true; static int kind = 0; static int bad = 0, all = 0; static bool loud = false;
-bool pad_game_layout(PadLayout& l) { if (loaded) l = game; return loaded; } bool pad_xbox_prompts() { return kind == 2; } bool pad_deck_prompts() { return false; } const char* tr(const char* e) { return e; } const char* tr(const char* e, int) { return e; }
+bool pad_game_layout(PadLayout& l) { if (loaded) l = game; return loaded; } int pad_prompt_mode() { return kind; } bool pad_xbox_prompts() { return kind != 0; } bool pad_deck_prompts() { return kind == 5; } const char* tr(const char* e) { return e; } const char* tr(const char* e, int) { return e; }
 std::filesystem::path fs_user_root() { return "build/tests/pad/user"; } void kz_log(const char* f, ...) { if (!loud) return; va_list a; va_start(a, f); vprintf(f, a); va_end(a); puts(""); }
 #define CHECK(x) do { all++; if (!(x)) { bad++; printf("line %d: %s\n", __LINE__, #x); } } while (0)
 static int row(const char* label) { for (int i = 0; i < pad_rows(); i++) if (!strcmp(pad_row_label(i), label)) return i; printf("no row %s\n", label); bad++; return 0; }
@@ -31,7 +31,12 @@ int main() {
         pad_map_load(); CHECK(pad_custom()); for (int f = 0; f < PAD_FN; f++) CHECK(pad_button(f) == game.button[f]); CHECK(pad_swap() == s.swap && pad_invert_y()); } // and from the file again
     // the sixth is the user's: fire R1, aim L1. The triggers instead
     CHECK(val("FIRE") == "R1"); set(row("FIRE"), PB_R2); CHECK(val("FIRE") == "R2" && val("THROW GRENADE") == "R1" && val("TURRET FIRE") == "R2" && pad_button(1) == PB_R2); set(row("AIM / ZOOM"), PB_L2); CHECK(val("AIM / ZOOM") == "L2" && val("CROUCH / COVER") == "L1" && val("FLASHLIGHT") == "L2" && pad_button(13) == PB_L1);
-    set(row("FLASHLIGHT"), PB_UP); CHECK(val("AIM / ZOOM") == "L2" && val("FLASHLIGHT") == "D-PAD UP" && val("SHOW DIRECTION") == "D-PAD UP"); kind = 2; CHECK(val("FIRE") == "RT" && val("JUMP") == "A"); kind = 0; CHECK(val("JUMP") == "CROSS");
+    set(row("FLASHLIGHT"), PB_UP); CHECK(val("AIM / ZOOM") == "L2" && val("FLASHLIGHT") == "D-PAD UP" && val("SHOW DIRECTION") == "D-PAD UP"); kind = 2; CHECK(val("FIRE") == "RT" && val("JUMP") == "A"); kind = 3;
+    CHECK(val("FIRE") == "ZR" && val("AIM / ZOOM") == "ZL" && val("JUMP") == "B");
+    CHECK(pad_button_name(PB_CIRCLE) == "A" && pad_button_name(PB_TRIANGLE) == "X" && pad_button_name(PB_SQUARE) == "Y");
+    CHECK(pad_button_name(PB_START) == "+" && pad_button_name(PB_SELECT) == "-");
+    kind = 5; CHECK(val("JUMP") == "A" && val("FIRE") == "R2");
+    kind = 0; CHECK(val("JUMP") == "CROSS");
     CHECK(pad_button(30) == PB_L1 && pad_button(31) == PB_R1 && pad_button(76) == PB_START && pad_button(22) == PB_CROSS && pad_button(72) == PB_DOWN);
     { const std::string was = val("FIRE"); pad_row_press(row("FIRE")); hidden({}); hidden(down(PB_START)); CHECK(!pad_waiting() && val("FIRE") == was); hidden({}); pad_row_press(row("FIRE")); pad_wait_cancel(); CHECK(!pad_waiting() && val("FIRE") == was); hidden({}); } // START and a key: no
     // presets
