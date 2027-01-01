@@ -1,13 +1,24 @@
 #pragma once
 
-// Private Windows probe, included by port_menu.cpp. Not a production save
-// format: a captured 1.14 US snapshot may only be loaded against the exact
-// factory checkpoint from which it was captured. Userdata is isolated.
-static constexpr u32 probe_disk_capacity = 0x80000;
-static constexpr u32 probe_disk_header = 76;
-static PPUFunc* probe_disk_world_tick_a;
-static PPUFunc* probe_disk_world_tick_b;
-
+// Isolated Windows experiment. V2 stores the live level and section, separate
+// from the engine's per-session scratch file and the old PowerShell capture.
+static constexpr u32 probe_disk_capacity = 0x80000, probe_disk_header = 192;
+static PPUFunc *probe_disk_world_tick_a, *probe_disk_world_tick_b;
+static std::atomic<int> probe_index{1};
+static std::string probe_context;
+static std::vector<u8> probe_loaded;
+static std::vector<u8> probe_previous;
+static u32 probe_address;
+static std::filesystem::path probe_path(int index) {
+    return fs_user_root() / "manual_saves" / ("campaign-" + std::to_string(index) + ".kzs");
+}
+static bool probe_context_ok(const std::string& s) {
+    const auto split = s.find('|');
+    return s.size() < 128 && split != std::string::npos && split > 0 && split < 12 &&
+        s.find_first_not_of("0123456789") == split && split+1 < s.size() &&
+        s.substr(split+1) != "nil" && s.substr(split+1) != "false" &&
+        s.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_- .",split+1)==std::string::npos;
+}
 static bool probe_disk_hash(const u8* data, size_t n, u8* hash) {
     BCRYPT_ALG_HANDLE alg = nullptr; BCRYPT_HASH_HANDLE h = nullptr;
     if (BCryptOpenAlgorithmProvider(&alg, BCRYPT_SHA256_ALGORITHM, nullptr, 0) != 0) return false;
@@ -25,17 +36,52 @@ static bool probe_disk_small_file(const std::filesystem::path& p, std::vector<u8
 static bool probe_disk_snapshot(const u8* d, size_t n) {
     return n >= 64 && n <= probe_disk_capacity && be(d, 4) == 0xBC && be(d + 4, 4) == 0x00040401;
 }
-static bool probe_disk_read(std::vector<u8>& slot) {
-    if (strcmp(fs_title_id(), "BCUS98234")) return false;
-    const auto root = fs_user_root();
-    if (!probe_disk_small_file(root / "manual_saves" / "probe-slot-01.kzs", slot, probe_disk_capacity + probe_disk_header)
-        || slot.size() < probe_disk_header + 64 || memcmp(slot.data(), "KZMSP001", 8)) return false;
-    const u32 n = (u32)slot[8] | (u32)slot[9] << 8 | (u32)slot[10] << 16 | (u32)slot[11] << 24;
-    if (n != slot.size() - probe_disk_header || !probe_disk_snapshot(slot.data() + probe_disk_header, n)) return false;
-    u8 hash[32]; std::vector<u8> checkpoint;
-    return probe_disk_hash(slot.data() + probe_disk_header, n, hash) && !memcmp(hash, slot.data() + 44, 32) &&
-        probe_disk_small_file(root / "dev_hdd1" / "BCUS98234" / "savegame" / "savedata.dat", checkpoint, probe_disk_capacity) &&
-        probe_disk_hash(checkpoint.data(), checkpoint.size(), hash) && !memcmp(hash, slot.data() + 12, 32);
+static bool probe_disk_read(int index, std::vector<u8>& slot, std::string& context) {
+    if (index < 1 || index > 5 || !probe_disk_small_file(probe_path(index),slot,probe_disk_header+probe_disk_capacity)
+        || slot.size()<probe_disk_header+64 || memcmp(slot.data()+32,"KZMSP002",8)) return false;
+    u8 hash[32];
+    if (!probe_disk_hash(slot.data()+32,slot.size()-32,hash) || memcmp(hash,slot.data(),32) ||
+        be(slot.data()+40,4)!=slot.size()-probe_disk_header || memcmp(slot.data()+52,"BCUS98234",9) ||
+        !probe_disk_snapshot(slot.data()+probe_disk_header,slot.size()-probe_disk_header)) return false;
+    context.assign((const char*)slot.data()+64,strnlen((const char*)slot.data()+64,128));
+    return probe_context_ok(context);
+}
+static bool probe_write(int index,const std::vector<u8>& data) {
+    if (index<1 || index>5 || !probe_context_ok(probe_context) || !probe_disk_snapshot(data.data(),data.size())) return false;
+    std::vector<u8> d(probe_disk_header+data.size());
+    memcpy(d.data()+32,"KZMSP002",8); put(d.data()+40,4,data.size()); put(d.data()+44,8,(u64)time(nullptr));
+    memcpy(d.data()+52,"BCUS98234",9); memcpy(d.data()+64,probe_context.data(),probe_context.size());
+    memcpy(d.data()+probe_disk_header,data.data(),data.size());
+    if (!probe_disk_hash(d.data()+32,d.size()-32,d.data())) return false;
+    std::error_code ec; const auto path=probe_path(index);
+    std::filesystem::create_directories(path.parent_path(),ec);
+    return !ec && replace_file(path,d.data(),d.size());
+}
+static int probe_pick(int action) {
+    std::vector<std::wstring> rows;
+    bool valid[5]={}, exists[5]={};
+    for (int i=0;i<5;i++) {
+        std::vector<u8> slot; std::string section;
+        std::error_code ec; exists[i]=std::filesystem::exists(probe_path(i+1),ec);
+        if (ec) return -1;
+        valid[i]=probe_disk_read(i+1,slot,section);
+        std::wstring label=L"Slot "+std::to_wstring(i+1)+L"   ";
+        if (valid[i]) {
+            time_t ts=(time_t)be(slot.data()+44,8); struct tm local{}; wchar_t stamp[40]={};
+            if (!localtime_s(&local,&ts)) wcsftime(stamp,40,L"%Y-%m-%d %H:%M",&local);
+            label+=std::wstring(stamp)+L"   "+widen(section.substr(section.find('|')+1));
+        } else label+=exists[i]?L"Unreadable":L"Empty";
+        rows.push_back(label);
+    }
+    const int i=dialog_pick(L"Manual saves",L"Solo campaign only. Load in the same section.",rows,
+        action==1?L"Save":action==2?L"Load":L"Delete",L"Cancel");
+    if(i<0 || i>=5 || (action!=1 && !valid[i])) return -1;
+    if((action==1 && exists[i]) || action==3) {
+        if(dialog_pick(L"Manual saves",action==1?L"Replace this manual save?":L"Move this save to the Recycle Bin?",
+            {rows[i]},action==1?L"Replace":L"Delete",L"Cancel")!=0) return -1;
+    }
+    if(action==3) { bool ok=recycle(probe_path(i+1)); kz_log("manual saves: recycle slot %d result %d",i+1,(int)ok); return -1; }
+    return i+1;
 }
 static bool probe_disk_range(u32 at, u32 n) {
     if (at < 0x10000 || !n || (u64)at + n > 0x40000000ull) return false;
@@ -48,6 +94,13 @@ static bool probe_disk_range(u32 at, u32 n) {
         if (next <= a) return false;
         a = next;
     }
+    return true;
+}
+static bool probe_prepare_capture(u32 manager) {
+    probe_address=ld32(P(manager+0x34));
+    const u32 n=ld32(P(manager+0x38));
+    if (!probe_disk_range(probe_address,probe_disk_capacity) || !probe_disk_snapshot(P(probe_address),n)) return false;
+    probe_previous.assign(P(probe_address),P(probe_address)+n);
     return true;
 }
 // The direct native restore call cannot be intercepted using only the dispatch
@@ -71,12 +124,41 @@ static void probe_disk_tick(PPUFunc* orig, PPUContext& ctx, u8* base) {
     }
     const u32 before_state = ld32(P(manager + 4));
     if (before_state != last_state) { last_state = before_state; kz_log("manual save probe: disk load native state %u", before_state); }
+    if (manual_probe_disk_pending.load()==1) {
+        const u32 count=ld32(P(manager+8)), queue=ld32(P(manager+12));
+        if ((count && (count!=1 || !probe_disk_range(queue,12) || ld32(P(queue))>2 || P(queue+4)[0])) ||
+            ld32(P(manager+0x2c)) || ld32(P(manager+0x30))) {
+            kz_log("manual saves: unexpected native queue or file activity, skipping capture");
+            manual_probe_disk_pending=0; orig(ctx,base); return;
+        }
+        const auto& previous=probe_previous;
+        const u32 at=probe_address, old_n=(u32)previous.size();
+        if (at!=ld32(P(manager+0x34)) || !probe_disk_range(at,probe_disk_capacity) || !old_n) {
+            kz_log("manual saves: no valid previous checkpoint"); manual_probe_disk_pending=0; orig(ctx,base); return;
+        }
+        nested=true; orig(ctx,base); nested=false;
+        if (manual_probe_game()!=world || !probe_disk_range(manager,0x44) || ld32(P(manager+0x34))!=at ||
+            !probe_disk_range(at,probe_disk_capacity) || ld32(P(manager+0x2c)) || ld32(P(manager+0x30))) {
+            kz_log("manual saves: manager changed during capture, check test checkpoint"); manual_probe_disk_pending=0; return;
+        }
+        const u32 n=ld32(P(manager+0x38));
+        const bool changed=n!=old_n || memcmp(previous.data(),P(at),old_n)!=0;
+        if(!changed) return;
+        std::vector<u8> data;
+        if (changed && probe_disk_snapshot(P(at),n)) data.assign(P(at),P(at)+n);
+        memcpy(P(at),previous.data(),old_n); st32(P(manager+0x38),old_n);
+        const int index=probe_index.load();
+        const bool ok=!data.empty() && probe_write(index,data);
+        kz_log("manual saves: slot %d %s, %u bytes, %s, previous checkpoint buffer restored",
+            index,ok?"written":"capture failed",n,probe_context.c_str());
+        manual_probe_disk_pending=0; return;
+    }
     if (before_state != 2) { orig(ctx, base); return; }
     const u32 io = ld32(P(manager + 0x30));
     if (io && (!guest_mapped(io) || P(io)[0])) { orig(ctx, base); return; }
     const u32 at = ld32(P(manager + 0x34)), old_n = ld32(P(manager + 0x38));
-    std::vector<u8> slot;
-    if (!probe_disk_read(slot) || !probe_disk_range(at, probe_disk_capacity) || !probe_disk_snapshot(P(at), old_n)) {
+    const auto& slot=probe_loaded;
+    if (slot.size() <= probe_disk_header || !probe_disk_range(at, probe_disk_capacity) || !probe_disk_snapshot(P(at), old_n)) {
         manual_probe_disk_pending = false;
         kz_log("manual save probe: disk restore rejected at native read (integrity/checkpoint/buffer mismatch); stock restore proceeds");
         orig(ctx, base); return;
@@ -107,7 +189,8 @@ static void probe_disk_tick_a(PPUContext& c, u8* b) { probe_disk_tick(probe_disk
 static void probe_disk_tick_b(PPUContext& c, u8* b) { probe_disk_tick(probe_disk_world_tick_b, c, b); }
 static bool probe_disk_init() {
     constexpr u32 a = 0x7CE718, b = 0x7D4A98;
-    if (strcmp(fs_title_id(), "BCUS98234") || ld32(P(0x13852F0)) != a || ld32(P(0x1385408)) != b ||
+    if (ld32(P(0x1389D40)) != 0x86C654 || ld32(P(0x1389CD8)) != 0x86BF58 ||
+        strcmp(fs_title_id(), "BCUS98234") || ld32(P(0x13852F0)) != a || ld32(P(0x1385408)) != b ||
         ld32(P(0x501BA0)) != 0x3CC00008 || ld32(P(0x502018)) != 0x4BFFDB1D) return false;
     for (u32 f : {a, b})
         if (f < kz_text_begin || f >= kz_text_end || !kz_func_table[(f - kz_text_begin) / 4]) return false;

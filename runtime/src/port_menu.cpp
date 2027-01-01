@@ -443,7 +443,11 @@ static bool manual_probe_installed = false;
 static std::atomic<int> manual_probe_request{0};
 static std::atomic<u32> manual_probe_world{0};
 static std::atomic<u64> manual_probe_since{0};
-static std::atomic<bool> manual_probe_disk_pending{false};
+static std::atomic<int> manual_probe_disk_pending{0};
+#if KZ_GAME == 3 && defined(_WIN32)
+static int probe_pick(int action);
+static std::atomic<int> manual_selected_slot{0};
+#endif
 #if KZ_GAME == 3
 bool kz3_split(), kz3_cut_scene(), kz3_death_camera(), kz3_mouse_for_view(), kz3_in_game();
 u32 kz3_player(), kz3_soldier();
@@ -664,14 +668,18 @@ static void trace_call(PPUContext& ctx, u8* base) { // "PORTK5": row 5 of the co
         if (!strcmp(t + 5, "visible")) { text = manual_probe_solo(ctx, false, true) ? "1" : "0"; break; }
         if (!manual_probe_solo(ctx, false, true)) break;
         if (strcmp(t + 5, "choose") || manual_probe_request.load() || manual_probe_disk_pending.load()) break;
-        const int choice = dialog_pick(L"Manual saves - engine test",
-            L"Isolated test profile. Disk loading requires the same factory checkpoint.",
-            {L"Request native save", L"Request native restore", L"Load captured disk slot 1"}, L"Run test", L"Cancel");
-        if (choice >= 0 && choice <= 2 && manual_probe_solo(ctx, false, true)) {
-            manual_probe_world = manual_probe_game(); manual_probe_since = GetTickCount64();
-            manual_probe_request = choice + 1; text = "1";
-            kz_log("manual save probe: operation %d queued; waits for active gameplay", choice + 1);
+#if KZ_GAME == 3 && defined(_WIN32)
+        const int choice = dialog_pick(L"Manual saves", L"Custom slots are separate from campaign checkpoints.",
+            {L"Save game", L"Load game", L"Delete save"}, L"Select", L"Cancel");
+        if (choice < 0 || choice > 2) break;
+        const int slot=probe_pick(choice+1);
+        if (slot>0 && choice<2 && manual_probe_solo(ctx,false,true)) {
+            manual_selected_slot=slot;
+            manual_probe_world=manual_probe_game(); manual_probe_since=GetTickCount64();
+            manual_probe_request=choice+1; text="1";
+            kz_log("manual saves: queued action %d slot %d",choice+1,slot);
         }
+#endif
         break;
     }
     case 'p': text = std::string("ltm_port_") + pc_page + "_"; pc_page = "disp"; break; // PC SETTINGS opens, or comes back: the entry of the page that was open
@@ -741,38 +749,50 @@ static void manual_probe_time(PPUContext& ctx, u8* base) {
             && guest_mapped(top) && guest_mapped(bottom) && ld32(P(top)) == ld32(P(bottom))) {
             if (manual_probe_request.exchange(0) == requested) {
 #ifdef _WIN32
-                if (requested == 3) {
-                    std::vector<u8> slot;
-                    if (!probe_disk_read(slot)) {
-                        kz_log("manual save probe: disk load refused: missing/corrupt slot or different checkpoint");
-                        manual_probe_time_orig(ctx, base); return;
+                inside=true;
+                auto script=[&](const char* source) {
+                    PPUContext c = ctx;
+                    GuestFrame frame(c, 0x200);
+                    auto call = [&](u32 f) { kz_func_table[(f - kz_text_begin) / 4](c, base); };
+                    static const u32 at = svc_alloc(1024, 16);
+                    snprintf((char*)P(at), 1024, "%s", source);
+                    c.r[3] = state; c.r[4] = at; call(0xAA484);
+                    c.r[3] = state; call(0xBE63C); // loadstring
+                    if ((u32)c.r[3] == 1) {
+                        const u32 b = ld32(P(bottom)), t8 = ld32(P(top)) - 8;
+                        st32(P(b), ld32(P(t8))); st32(P(b + 4), ld32(P(t8 + 4))); st32(P(top), b + 8);
+                        c.r[3] = state; call(0xBF044); // pcall
                     }
-                    manual_probe_since = GetTickCount64();
-                    manual_probe_disk_pending = true;
-                }
+                    c.r[3] = state; c.r[4] = (u64)(s64)-1; c.r[5] = 0; call(0xAA06C);
+                    const u32 result = (u32)c.r[3];
+                    std::string answer=result ? (const char*)P(result) : "";
+                    st32(P(top), ld32(P(bottom)));
+                    return answer;
+                };
+                const int index=manual_selected_slot.load();
+                const u32 manager=manual_probe_game()+0x17C;
+                if (probe_disk_range(manager,0x44) && ld32(P(manager))==0x00F39640 &&
+                    !ld32(P(manager+8)) && !ld32(P(manager+0x30)) && !ld32(P(manager+0x2C))) {
+                    const auto context=script("return tostring(gGame:GetCurrentLevelID())..'|'..tostring(gGame:GetActiveSectionName())");
+                    std::string saved;
+                    probe_loaded.clear();
+                    kz_log("manual saves: current level and section %.160s",context.c_str());
+                    if (!probe_context_ok(context)) {
+                        kz_log("manual saves: unavailable section identifier");
+                    } else if (requested==1 && !probe_prepare_capture(manager)) {
+                        kz_log("manual saves: no valid checkpoint to preserve");
+                    } else if (requested==2 && (!probe_disk_read(index,probe_loaded,saved) || saved!=context)) {
+                        kz_log("manual saves: missing, corrupt or different section %.128s",saved.c_str());
+                        dialog_pick(L"Manual saves",L"Load this slot from its original campaign section.",{L"Return to game"},L"OK",L"Cancel");
+                    } else {
+                        probe_context=context; probe_index=index;
+                        manual_probe_since=GetTickCount64(); manual_probe_disk_pending=requested;
+                        const auto result=script(requested==1 ? "gGame:CreateSaveGame(); return 'queued'" :
+                            "gGame:LoadSaveGame(); return 'queued'");
+                        if (result!="queued") { manual_probe_disk_pending=0; kz_log("manual saves: script failed %.160s",result.c_str()); }
+                    }
+                } else kz_log("manual saves: native save manager busy");
 #endif
-                inside = true;
-                // The verified native mode gate above covers both operations; the
-                // two Lua predicates have different semantics in the local campaign.
-                const char* source = requested == 1
-                    ? "if gGame == nil then return 'rejected: no game' end; gGame:CreateSaveGame(); return 'native save requested'"
-                    : "if gGame == nil then return 'rejected: no game' end; gGame:LoadSaveGame(); return 'native restore requested'";
-                PPUContext c = ctx;
-                GuestFrame frame(c, 0x200);
-                auto call = [&](u32 f) { kz_func_table[(f - kz_text_begin) / 4](c, base); };
-                static const u32 at = svc_alloc(1024, 16);
-                snprintf((char*)P(at), 1024, "%s", source);
-                c.r[3] = state; c.r[4] = at; call(0xAA484);
-                c.r[3] = state; call(0xBE63C); // loadstring
-                if ((u32)c.r[3] == 1) {
-                    const u32 b = ld32(P(bottom)), t8 = ld32(P(top)) - 8;
-                    st32(P(b), ld32(P(t8))); st32(P(b + 4), ld32(P(t8 + 4))); st32(P(top), b + 8);
-                    c.r[3] = state; call(0xBF044); // pcall
-                }
-                c.r[3] = state; c.r[4] = (u64)(s64)-1; c.r[5] = 0; call(0xAA06C);
-                const u32 result = (u32)c.r[3];
-                kz_log("manual save probe: Lua result: %s (not proof of a completed save)", result ? (const char*)P(result) : "(nothing)");
-                st32(P(top), ld32(P(bottom)));
                 inside = false;
             }
         }
