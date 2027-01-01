@@ -396,11 +396,17 @@ static bool k3_film_loading(std::string& s) {
     const std::string changed="\t\t\tMovieDataChanged()"+nl;
     const std::string skip="if gLoadingDone and not gMovieHasError and ceTrace(\"PORTjskip\") == \"1\" then"+nl+
         "OnSkipLoadingDone()"+nl+"gPlayerParty:SetMovieSkipped(true)"+nl+"return"+nl+"end"+nl;
-    // OnMovieEnd opens BasicLoading.gum while the level is still loading.
-    // Keep the normal ready-time skip armed if the player ignores an early stop.
+    // StopMovie may finish asynchronously or be ignored during startup.
+    // Hand off to the native fallback exactly once, even on a synchronous end.
+    const std::string ended="function OnMovieEnd()"+nl;
+    const std::string guard="global gPortLeavingMovie = false"+nl+ended+
+        "if gPortLeavingMovie then return end"+nl;
     const std::string early="if not gLoadingDone and not gMovieHasError and ceTrace(\"PORTjearly\") == \"1\" then"+nl+
-        "OnSkipLoadingDone()"+nl+"return"+nl+"end"+nl;
-    return replace_once(s,start,start+early+skip) && replace_once(s,changed,changed+skip);
+        "gPortLeavingMovie = true"+nl+"OnSkipLoadingDone()"+nl+
+        "gModule:ForceTransparent(false)"+nl+"gMenu:DoAction(\"open(file:///common/BasicLoading.gum)\")"+nl+
+        "return"+nl+"end"+nl;
+    return replace_once(s,ended,guard) && replace_once(s,start,start+early+skip) &&
+        replace_once(s,changed,changed+"if gLoadingDone then gPortLeavingMovie = false end"+nl+skip);
 }
 static bool k3_film_scene(std::string& s) { return k3_film(s, "\t\t\t-- check for the movie being able to be skipped\r\n\t\t\tCheckForSkipability()\r\n", "gMovieCanBeSkipped"); }
 // The films of the start: logo, story, intro. The game skips the last two on X, one after the other, and not at all the first time it is started; the logo never. Each page tells
@@ -1057,9 +1063,13 @@ static void manual_probe_time(PPUContext& ctx, u8* base) {
                         // The native slot dialog already confirmed leaving gameplay.
                         if (arriving || !probe_begin(index,ManualRoute::Returning)) {
                             rsx::show_manual_notice(8);
-                        } else if (script("gGame:QuitGame(); return 'queued'")!="queued") {
-                            probe_route=ManualRoute::Idle;
-                            rsx::show_manual_notice(8);
+                        } else {
+                            manual_cover_until=probe_until.load();
+                            if (script("gGame:QuitGame(); return 'queued'")!="queued") {
+                                manual_cover_until=0;
+                                probe_route=ManualRoute::Idle;
+                                rsx::show_manual_notice(8);
+                            }
                         }
                     } else if (requested==2 && !probe_can_restore(manager)) {
                         kz_log("manual saves: active checkpoint incompatible with slot %d",index);

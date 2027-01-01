@@ -88,7 +88,8 @@ static Image* loading = nullptr; static int loading_step = -1;
 void flip_hidden() { // queue thread, backend_flip
     bool manual=false;
 #if KZ_GAME == 3 && defined(_WIN32)
-    manual=wanted==0 && manual_restore_cover();
+    // A normal loading frame must not replace the manual cover mid-restore.
+    manual=wanted!=1 && manual_restore_cover();
 #endif
     if (!manual && wanted != 2) { if (loading) { image_release(loading); loading = nullptr; loading_step = -1; } return; }
     const float done = progress; const int step = manual ? -2 : (int)(done * 36);

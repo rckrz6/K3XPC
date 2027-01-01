@@ -45,7 +45,8 @@ loading. This is not a frame-by-frame recording of the running process.
 ## Loading movies
 
 Manual mission launches request a movie stop when the loading page opens.
-The native movie-end handler can switch to BasicLoading while the level loads.
+The script opens the native BasicLoading page directly while the level loads,
+even if stopping the movie does not trigger the usual movie-end callback.
 If playback continues, the normal skip is requested when loading finishes.
 Audio output stays enabled. A loading screen covers manual restores even when no
 movie plays. The mission transition times out after two minutes and the

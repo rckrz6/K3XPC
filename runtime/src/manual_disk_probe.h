@@ -184,7 +184,7 @@ static std::string probe_menu(PPUContext& ctx,const char* op) {
     }
     if (!strcmp(op,"early")) {
         if (stage!=ManualRoute::Waiting || !probe_skip_once.load() || !manual_restore_cover()) return "0";
-        kz_log("manual saves: requesting early loading movie stop");
+        kz_log("manual saves: requesting native BasicLoading handoff");
         return "1";
     }
     if (!strcmp(op,"skip")) {
@@ -198,9 +198,14 @@ static std::string probe_menu(PPUContext& ctx,const char* op) {
         return manual_probe_solo(ctx,false) ? "1":"0";
     }
     if (!strcmp(op,"return")) {
-        manual_cover_until=0;
-        if (stage!=ManualRoute::Returning) { probe_route=ManualRoute::Idle; return "0"; }
-        probe_stage(ManualRoute::Lobby,15000); return "1";
+        if (stage!=ManualRoute::Returning) {
+            manual_cover_until=0;
+            probe_route=ManualRoute::Idle;
+            return "0";
+        }
+        probe_stage(ManualRoute::Lobby,15000);
+        manual_cover_until=probe_until.load();
+        return "1";
     }
     if (!strcmp(op,"launch")) {
         if (stage!=ManualRoute::Lobby) return "0";
@@ -228,6 +233,7 @@ static std::string probe_menu(PPUContext& ctx,const char* op) {
             return "1";
         }
         if (!strcmp(op,"failed")) {
+            manual_cover_until=0;
             probe_route=ManualRoute::Idle;
             kz_log("manual saves: unavailable campaign level %u node %u",level,node);
             rsx::show_manual_notice(8);
