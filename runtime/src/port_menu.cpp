@@ -381,7 +381,23 @@ static bool k3_film(std::string& s, const char* data, const char* skip) {
         + "function OnPageOff()" + nl + "ceTrace(\"PORTf0\")" + nl + "end" + nl;
     const std::string on = "\t\tfunction OnPageOn()" + nl; return replace_once(s, on, tell + on + "PortFilm()" + nl) && replace_once(s, data, std::string(data) + "PortFilm()" + nl);
 }
-static bool k3_film_loading(std::string& s) { return k3_film(s, "\t\t\tgMoviePaused   = (\"true\" == gRoot:GetTag(\"moviedata\"):GetData(\"moviepaused/text()\"))\r\n", "gLoadingDone"); }
+static bool manual_probe_enabled();
+#if KZ_GAME == 3 && defined(_WIN32)
+static std::atomic<u64> manual_cover_until{0};
+bool manual_restore_cover() {
+    const auto until=manual_cover_until.load();
+    return until && GetTickCount64()<until;
+}
+#endif
+static bool k3_film_loading(std::string& s) {
+    if (!k3_film(s, "\t\t\tgMoviePaused   = (\"true\" == gRoot:GetTag(\"moviedata\"):GetData(\"moviepaused/text()\"))\r\n", "gLoadingDone")) return false;
+    if (!manual_probe_enabled()) return true;
+    const std::string start="\t\t\tgMenu:FadeUp(0.0)"+nl;
+    const std::string changed="\t\t\tMovieDataChanged()"+nl;
+    const std::string skip="if gLoadingDone and not gMovieHasError and ceTrace(\"PORTjskip\") == \"1\" then"+nl+
+        "OnSkipLoadingDone()"+nl+"gPlayerParty:SetMovieSkipped(true)"+nl+"return"+nl+"end"+nl;
+    return replace_once(s,start,start+skip) && replace_once(s,changed,changed+skip);
+}
 static bool k3_film_scene(std::string& s) { return k3_film(s, "\t\t\t-- check for the movie being able to be skipped\r\n\t\t\tCheckForSkipability()\r\n", "gMovieCanBeSkipped"); }
 // The films of the start: logo, story, intro. The game skips the last two on X, one after the other, and not at all the first time it is started; the logo never. Each page tells
 // movie_pause.cpp when it is on; that offers SKIP, which presses X, and X leads from each of the three to the title screen, with what the intro's page does when it closes.

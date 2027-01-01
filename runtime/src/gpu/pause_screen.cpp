@@ -18,6 +18,9 @@
 #include <string>
 #include <vector>
 
+#if KZ_GAME == 3 && defined(_WIN32)
+bool manual_restore_cover();
+#endif
 bool pad_xbox_prompts(); // input.cpp
 namespace rsx {
 Image* shown_image = nullptr; VkRect2D shown_rect{}; // the frame last sent to the screen (backend_flip)
@@ -41,7 +44,9 @@ static std::vector<u8> compose(u32& w, u32& h, int state = 1, float done = 0) { 
     const int mid = (int)h / 2; HBRUSH band = CreateSolidBrush(RGB(14, 14, 14)), bar = CreateSolidBrush(RGB(70, 70, 66)), red = CreateSolidBrush(RGB(170, 24, 20));
     RECT b{ 0, mid - 9 * u, (LONG)w, mid + 9 * u }; FillRect(dc, &b, band); RECT rl{ 0, mid - 9 * u, (LONG)w, mid - 9 * u + u / 3 + 1 }; FillRect(dc, &rl, red);
     RECT sel{ (LONG)w / 2 - 14 * u, mid - u / 2, (LONG)w / 2 + 14 * u, mid + 3 * u };
-    if (state == 2) { // the game is not ready to skip: a bar fills until it is
+    if (state == 3) {
+        text(L"RESTORING MANUAL SAVE", mid - 2 * u, 4 * u, FW_BOLD, RGB(225, 225, 220));
+    } else if (state == 2) { // the game is not ready to skip: a bar fills until it is
         text(say("LOADING").c_str(), mid - 7 * u, 4 * u, FW_BOLD, RGB(225, 225, 220));
         HBRUSH dim = CreateSolidBrush(RGB(34, 34, 32)); FillRect(dc, &sel, dim); DeleteObject(dim);
         RECT fill{ sel.left, sel.top, sel.left + (LONG)((sel.right - sel.left) * std::min(std::max(done, 0.f), 1.f)), sel.bottom }; FillRect(dc, &fill, red);
@@ -81,10 +86,14 @@ static std::vector<u8> compose(u32& w, u32& h, int state = 1, float done = 0) { 
 // as the idle tick must not end the passes of a running game. The picture is made again as the bar moves (every half second).
 static Image* loading = nullptr; static int loading_step = -1;
 void flip_hidden() { // queue thread, backend_flip
-    if (wanted != 2) { if (loading) { image_release(loading); loading = nullptr; loading_step = -1; } return; }
-    const float done = progress; const int step = (int)(done * 36);
+    bool manual=false;
+#if KZ_GAME == 3 && defined(_WIN32)
+    manual=wanted==0 && manual_restore_cover();
+#endif
+    if (!manual && wanted != 2) { if (loading) { image_release(loading); loading = nullptr; loading_step = -1; } return; }
+    const float done = progress; const int step = manual ? -2 : (int)(done * 36);
     if (!loading || step != loading_step) {
-        if (loading) image_release(loading); loading_step = step; u32 w, h; std::vector<u8> px = compose(w, h, 2, done);
+        if (loading) image_release(loading); loading_step = step; u32 w, h; std::vector<u8> px = compose(w, h, manual ? 3 : 2, done);
         loading = image_create({ VK_FORMAT_B8G8R8A8_UNORM, w, h, 1, 1, 1, 1, false, false, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT });
         ring_room(px.size() + 64, 0); RingPtr r = ring_alloc((u32)px.size(), 16); memcpy(r.p, px.data(), px.size()); VkBufferImageCopy c{}; c.bufferOffset = r.off; c.imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 }; c.imageExtent = { w, h, 1 };
         pre_upload(loading, &c, 1);

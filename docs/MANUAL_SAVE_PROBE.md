@@ -42,6 +42,14 @@ loading. This is not a frame-by-frame recording of the running process.
   V2 and V3 files are checked before loading. V3 magazine records are ignored.
   Only use your own files. Checksums detect damage, not malicious content.
 
+## Loading movies
+
+Manual mission launches request a skip once the native loading page
+reports that loading has finished. The movie can still play while the
+level streams in. A temporary screen hides the checkpoint transition
+for up to six seconds. Gamepad actions except Start are suppressed while
+it is visible. Separate story movies and ordinary Continue are unchanged.
+
 ## Test checklist
 
 1. From the main menu load a dated slot with a recorded difficulty.

@@ -140,6 +140,7 @@ static std::atomic<ManualRoute> probe_route{ManualRoute::Idle};
 static std::atomic<u64> probe_until{0};
 
 static std::vector<u8> probe_target;
+static std::atomic<bool> probe_skip_once{false};
 static void probe_stage(ManualRoute next, u64 ms) {
     probe_until=GetTickCount64()+ms;
     probe_route=next;
@@ -176,8 +177,18 @@ static bool probe_begin(int index, ManualRoute stage) {
 static std::string probe_menu(PPUContext& ctx,const char* op) {
     if (!manual_probe_installed) return "0";
     const auto stage=probe_stage_now();
-    if (!strcmp(op,"visible")) return manual_probe_solo(ctx,false) ? "1":"0";
+    if (!strcmp(op,"skip")) {
+        if (stage!=ManualRoute::Waiting || !probe_skip_once.exchange(false)) return "0";
+        manual_cover_until=GetTickCount64()+6000;
+        kz_log("manual saves: loading complete, skipping campaign loading movie");
+        return "1";
+    }
+    if (!strcmp(op,"visible")) {
+        manual_cover_until=0;
+        return manual_probe_solo(ctx,false) ? "1":"0";
+    }
     if (!strcmp(op,"return")) {
+        manual_cover_until=0;
         if (stage!=ManualRoute::Returning) { probe_route=ManualRoute::Idle; return "0"; }
         probe_stage(ManualRoute::Lobby,15000); return "1";
     }
@@ -200,6 +211,7 @@ static std::string probe_menu(PPUContext& ctx,const char* op) {
         if (!strcmp(op,"difficulty")) return std::to_string(probe_target[61]);
         if (!strcmp(op,"started")) {
             kz_log("manual saves: selected campaign level %u node %u difficulty code %u",level,node,(unsigned)probe_target[61]);
+            probe_skip_once=true;
             probe_stage(ManualRoute::Waiting,120000);
             return "1";
         }
@@ -309,6 +321,7 @@ static void probe_disk_tick(PPUFunc* orig, PPUContext& ctx, u8* base) {
         st32(P(manager + 0x38), old_n);
         if (state != 2) {
             manual_probe_disk_pending = false;
+            if (manual_restore_cover()) manual_cover_until=GetTickCount64()+350;
             kz_log("manual save probe: disk buffer supplied (%u bytes), native state %u, previous native buffer restored; verify gameplay", n, state);
         }
     } else {

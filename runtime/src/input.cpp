@@ -242,9 +242,20 @@ HLE(cellPadPeriphGetInfo) { // the same, then peripheral class type[7] and profi
     if (!pad_on) RET(PAD_UNINIT); const u32 o = A32(0); memset(P(o + 124), 0, 56); cellPadGetInfo2(ctx, base);
 }
 HLE(cellPadSetPortSetting) { if (!pad_on) RET(PAD_UNINIT); if (A32(0) > 6) RET(PAD_PARAM); pad_setting[A32(0)] = A32(1); RET(OK); }
+#if KZ_GAME == 3 && defined(_WIN32)
+bool manual_restore_cover();
+#endif
 HLE(cellPadGetData) { // (port, {s32 length, u16 button[64]}*)
     if (!pad_on) RET(PAD_UNINIT); u32 port = A32(0), o = A32(1); if (port > 6 || !o) RET(PAD_PARAM);
     PadState s; if (!port_read((int)port, s)) { st32(P(o), 0); RET(PAD_NODEV); }
+#if KZ_GAME == 3 && defined(_WIN32)
+    // Keep START available for pause/cancel while the checkpoint is hidden.
+    if (manual_restore_cover()) {
+        const auto start=s.d1 & 8;
+        s=PadState{};
+        s.d1=(u8)start;
+    }
+#endif
     if (s.motion && !gfx_get(GFX_GYRO)) {
         s.sx = 512; s.sy = 399; s.sz = s.sg = 512; s.motion = false;
         if ((s.d2 & 12) == 12) pad_tilt(s, (int(s.lx) - 128) / 128.0f);
