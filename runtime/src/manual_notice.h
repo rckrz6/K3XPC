@@ -8,7 +8,7 @@ enum ManualNotice : int {
     ClearManualNotices = -2, ClearLoadNotice = -1, NoManualNotice = 0,
     SlotDeleted = 6, SaveFailed, LoadCancelled, QuickSaveComplete, NoQuickSave,
     SavingGame, QuickSaveCancelled, QuickLoadQueued, QuickLoadCancelled,
-    QuickLoadDeath, QuickLoadTimeout, DeleteFailed
+    QuickLoadDeath, QuickLoadTimeout, DeleteFailed, QuickKeyConflict
 };
 constexpr bool is_load_notice(int id) {
     return id == LoadCancelled || id == NoQuickSave ||

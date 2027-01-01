@@ -12,6 +12,9 @@
 #include "hashes.h"
 #if KZ_GAME == 3 && defined(K2XPC_LINUX)
 #include <bcrypt.h>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
 #endif
 #endif
 #include "sysutil.h"
@@ -399,9 +402,11 @@ static bool k3_film(std::string& s, const char* data, const char* skip) {
 }
 #if KZ_GAME == 3 && (defined(_WIN32) || defined(K2XPC_LINUX))
 static std::atomic<u64> manual_cover_until{0};
+// Let the user operate the pause menu without discarding the restore deadline.
+static std::atomic<bool> manual_cover_paused{false};
 bool manual_restore_cover() {
     const auto until=manual_cover_until.load();
-    return until && !in_match.load() && GetTickCount64()<until;
+    return until && !manual_cover_paused.load() && !in_match.load() && GetTickCount64()<until;
 }
 #endif
 static bool k3_film_loading(std::string& s) {
@@ -471,6 +476,9 @@ static bool k3_quit(std::string& s, const char* script, const char* cls, const s
 // Menu requests survive unpausing. Hotkeys require uninterrupted gameplay.
 static constexpr int quick_load_request = 3;
 static constexpr int quick_save_request = 4;
+// The arriving request may wait another frame for the archive to settle.
+// Keep checking the chosen snapshot until the native read is dispatched.
+static constexpr int routed_load_request = 5;
 static std::atomic<int> manual_probe_request{0};
 static std::atomic<u32> manual_probe_world{0};
 static std::atomic<u64> manual_probe_since{0};
@@ -546,6 +554,9 @@ global msIndex = ""
 function PortAllowsQuickSlot(action)
     return action == "load" or action == "campaign" or action == "delete"
 end
+function PortSlotEnabled(action, state)
+    return state == "V" or (action == "save" and (state == "E" or state == "X")) or (action == "delete" and state == "X")
+end
 function PortSlots(action)
     if ceTrace("PORTjopening") ~= "1" then return end
     msAction = action
@@ -563,12 +574,14 @@ function PortSlots(action)
     if action == "load" or action == "campaign" then heading = "LOAD (BETA)  /  QUICK LOAD ["..ceTrace("PORTjloadkey").."]" end
     dialog:SetAttribute("label",heading)
     ceTrace("PORTjtitled")
+    local rowCommand = "PORTjrow"
+    if action == "delete" then rowCommand = "PORTjdeleterow" end
     for i=1,5 do
         local row = gRoot:GetTag("ms"..i)
         if row then
-            row:SetAttribute("label",ceTrace("PORTjrow"..i))
+            row:SetAttribute("label",ceTrace(rowCommand..i))
             local state = ceTrace("PORTjdisplay"..i)
-            row:SetEnabled(state == "V" or (action == "save" and (state == "E" or state == "X")))
+            row:SetEnabled(PortSlotEnabled(action, state))
         else
             ceTrace("PORTjmissing"..i)
         end
@@ -578,9 +591,9 @@ function PortSlots(action)
         local showQuick = PortAllowsQuickSlot(action)
         quick:SetVisible(showQuick)
         if showQuick then
-            quick:SetAttribute("label",ceTrace("PORTjrow6"))
+            quick:SetAttribute("label",ceTrace(rowCommand.."6"))
         end
-        quick:SetEnabled(showQuick and ceTrace("PORTjdisplay6") == "V")
+        quick:SetEnabled(showQuick and PortSlotEnabled(action, ceTrace("PORTjdisplay6")))
     end
     ceTrace("PORTjready")
     gMenu:DoAction("dialog(dlg_slots, "..msOwner..", PortSlotClose)")
@@ -602,8 +615,10 @@ function PortSlotClose(e)
         if value == ("slot"..i) then index = ""..i end
     end
     if index == "" or (index == "6" and not PortAllowsQuickSlot(msAction)) then return end
-    local state = ceTrace("PORTjstate"..index)
-    if state ~= "V" and not (msAction == "save" and (state == "E" or state == "X")) then return end
+    local stateCommand = "PORTjstate"
+    if msAction == "delete" then stateCommand = "PORTjdeletestate" end
+    local state = ceTrace(stateCommand..index)
+    if not PortSlotEnabled(msAction, state) then return end
     msIndex = index
     if msAction == "campaign" or (msAction == "save" and state == "E") then
         PortSlotRun()
@@ -648,8 +663,12 @@ end
 static bool k3_campaign_pause(std::string& s) { // The game quits when its fade is over (FadeDone). Closing the menu before that, with circle or START, left the game going with its sound faded: not while it fades
 #if KZ_GAME == 3 && (defined(_WIN32) || defined(K2XPC_LINUX))
     const std::string quit = "<listitem class=\"campoptions\" label=\"@key{menu_quit}\" value=\"OnQuitClose\" onaccept=\"script(optionsscript,OpenDialog)\" />" + nl;
+    const std::string back="function BackToGame()"+nl;
+    std::string resume=back+"if (gCheckForFadeComplete) then"+nl+"return"+nl+"end"+nl;
+    if (manual_probe_installed) resume+="ceTrace(\"PORTjresume\")"+nl;
     if (!(k3_quit(s, "optionsscript", "campoptions", quit, "")
-        && replace_once(s, "oncancel=\"quit()\"", "oncancel=\"script(optionsscript, BackToGame)\"") && replace_once(s, "function BackToGame()" + nl, "function BackToGame()" + nl + "if (gCheckForFadeComplete) then" + nl + "return" + nl + "end" + nl))) return false;
+        && replace_once(s, "oncancel=\"quit()\"", "oncancel=\"script(optionsscript, BackToGame)\"")
+        && replace_once(s,back,resume))) return false;
     if (!manual_probe_installed) return true;
     const std::string on = "\t\tfunction OnPageOn()" + nl;
     const std::string items=R"gum(<listitem class="campoptions" id="ltm_port_manual" label="MANUAL SAVES (BETA)" visible="false" onaccept="script(optionsscript, PortManual)"/>
@@ -950,6 +969,7 @@ static void trace_call(PPUContext& ctx, u8* base) { // "PORTK5": row 5 of the co
 #if KZ_GAME == 3 && (defined(_WIN32) || defined(K2XPC_LINUX))
     case 'j':
         text=probe_menu(ctx,t+5);
+        if (!strcmp(t+5,"keys")) manual_keys_visible = text == "1";
         break;
 #endif
     case 'p': text = std::string("ltm_port_") + pc_page + "_"; pc_page = "disp"; break; // PC SETTINGS opens, or comes back: the entry of the page that was open
@@ -1007,6 +1027,8 @@ static void hook_trace(u32 entry, u32 name, u32 stub) { // entry: {name, descrip
 static PPUFunc* manual_probe_time_orig;
 static void manual_probe_time(PPUContext& ctx, u8* base) {
     static thread_local bool inside = false;
+    // START can dismiss the pause page without calling BackToGame.
+    if (manual_cover_paused.load() && kz3_mouse_for_view()) manual_cover_paused=false;
     if (inside || (!quick_edge.load() && !manual_probe_request.load() &&
         !manual_probe_disk_pending.load() && probe_route.load()==ManualRoute::Idle)) {
         manual_probe_time_orig(ctx,base);
@@ -1028,7 +1050,6 @@ static void manual_probe_time(PPUContext& ctx, u8* base) {
     const u32 state = (u32)ctx.r[3], top = state + 8, bottom = state + 12;
     // A new level owns a new world and save manager. Only arm a restore
     // once play has started, with a complete native checkpoint to preserve.
-    bool arriving=false;
     const bool waiting=probe_stage_now()==ManualRoute::Waiting;
     // Consume a press once, even if this frame rejects it. Never carry a
     // menu or cutscene press forward to the next playable section.
@@ -1039,7 +1060,7 @@ static void manual_probe_time(PPUContext& ctx, u8* base) {
             !manual_restore_cover() && !manual_probe_request.load() && !manual_probe_disk_pending.load() &&
             kz3_in_game() && kz3_mouse_for_view() && manual_probe_solo(ctx) && manual_player_ready()) {
             const u64 quiet=fs_archive_quiet_ms();
-            if (op==2 && probe_row(quick_slot)[0]!='V') {
+            if (op==2 && !probe_select_load(quick_slot)) {
                 kz_log("manual saves: quick load rejected (missing or invalid quicksave)");
                 rsx::show_manual_notice(rsx::NoQuickSave);
             } else {
@@ -1083,16 +1104,16 @@ static void manual_probe_time(PPUContext& ctx, u8* base) {
             probe_disk_snapshot(P(ld32(P(m+0x34))),ld32(P(m+0x38)))) {
             auto expected=ManualRoute::Waiting;
             if (probe_route.compare_exchange_strong(expected,ManualRoute::Idle)) {
-                arriving=true;
                 manual_probe_world=world; manual_probe_since=GetTickCount64();
-                manual_probe_request=2;
+                manual_probe_request=routed_load_request;
             }
         }
     }
     int queued = manual_probe_request.load();
     if (queued) {
         const bool quick = queued==quick_load_request || queued==quick_save_request;
-        const int requested = quick ? (queued==quick_save_request ? 1 : 2) : queued;
+        const bool arriving = queued==routed_load_request;
+        const int requested = queued==1 || queued==quick_save_request ? 1 : 2;
         const bool changed_world = manual_probe_world.load() != manual_probe_game();
         const bool expired = changed_world || GetTickCount64() - manual_probe_since.load() > 5000;
         const bool playable = !expired && kz3_in_game() && kz3_mouse_for_view() &&
@@ -1141,7 +1162,7 @@ static void manual_probe_time(PPUContext& ctx, u8* base) {
                     return answer;
                 };
                 const int index=manual_selected_slot.load();
-                const u32 manager=manual_probe_game()+0x17C;
+                const u32 world=manual_probe_game(), manager=world+0x17C;
                 if (probe_manager_idle(manager)) {
                     const auto context=script("return tostring(gGame:GetCurrentLevelID())..'|'..tostring(gGame:GetActiveSectionName())");
                     std::string saved;
@@ -1160,8 +1181,8 @@ static void manual_probe_time(PPUContext& ctx, u8* base) {
                     } else if (requested==1 && !probe_prepare_capture(manager)) {
                         kz_log("manual saves: no valid checkpoint to preserve");
                         rsx::show_manual_notice(requested==1 ? rsx::SaveFailed : rsx::LoadCancelled);
-                    } else if (requested==2 && (!probe_disk_read(index,probe_loaded,saved) || (arriving && probe_loaded!=probe_target))) {
-                        rsx::show_manual_notice(requested==1 ? rsx::SaveFailed : rsx::LoadCancelled);
+                    } else if (requested==2 && (!probe_disk_read(index,probe_loaded,saved) || probe_loaded!=probe_target)) {
+                        rsx::show_manual_notice(rsx::LoadCancelled);
                     } else if (manual_probe_world.load()!=manual_probe_game() || !manual_probe_solo(ctx)) {
                         manual_leave_play(false);
                     } else if (requested==2 && (saved!=context || (probe_loaded[61] && probe_loaded[61]!=difficulty))) {
@@ -1191,7 +1212,13 @@ static void manual_probe_time(PPUContext& ctx, u8* base) {
                         manual_probe_since=GetTickCount64(); manual_probe_disk_pending=requested;
                         const auto result=script(requested==1 ? "gGame:CreateSaveGame(); return 'queued'" :
                             "gGame:LoadSaveGame(); return 'queued'");
-                        if (result!="queued") { manual_probe_disk_pending=0; rsx::show_manual_notice(requested==1 ? rsx::SaveFailed : rsx::LoadCancelled); kz_log("manual saves: script failed %.160s",result.c_str()); }
+                        if (result!="queued") {
+                            manual_probe_disk_pending=0;
+                            rsx::show_manual_notice(requested==1 ? rsx::SaveFailed : rsx::LoadCancelled);
+                            kz_log("manual saves: script failed %.160s",result.c_str());
+                        } else if (requested==1) {
+                            probe_finish_capture(ctx,world,true);
+                        }
                     }
                 } else {
                     kz_log("manual saves: native save manager busy");

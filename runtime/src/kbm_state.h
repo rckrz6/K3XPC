@@ -7,6 +7,8 @@
 #if KZ_GAME == 3 && (defined(_WIN32) || defined(K2XPC_LINUX))
 // Only expose the beta controls once the game and save hooks have been verified.
 inline std::atomic<bool> manual_probe_installed{false};
+// The same settings page opens in solo and in modes that hide its quick keys.
+inline std::atomic<bool> manual_keys_visible{false};
 // Only the guest thread checks the game mode. The window thread reads this flag.
 inline std::atomic<bool> manual_gameplay_allowed{false};
 inline std::atomic<u32> manual_soldier_world{0};

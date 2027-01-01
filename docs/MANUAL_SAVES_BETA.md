@@ -57,6 +57,25 @@ it runs. You can still take damage while a quickload is queued. Repeated
 presses do not stack. Pausing, dying or leaving solo play can cancel a
 pending request. After respawning, press Quick Load again once in control.
 
+If a save fails, wait for normal gameplay and try again. The game must
+produce a snapshot or queue a specific save request. A later autosave
+cannot complete a dropped request.
+
+Outside solo campaign, assigning a key already used by Quick Save or
+Quick Load leaves both bindings unchanged. Reset also stops if a default
+would conflict. Change the quick key in a solo mission first.
+
+**Unreadable** slots can be permanently deleted from the pause menu.
+They cannot be loaded. If the file changes while you are choosing a slot
+or confirming deletion, reopen Delete Save and check the current slot.
+
+If another program changes a numbered slot or fills an empty slot while
+you are saving, the game cancels the write. If a sync conflict interrupts
+the final move, check for a recovery file such as
+`manual_saves/campaign-1.kzs.writing/previous`. Keep the game closed and
+move the entire `.writing` folder somewhere safe before retrying.
+A queued load also stops if the selected snapshot changes.
+
 ## What to expect after loading
 
 The game reconstructs the world from its native campaign snapshot. In testing,
@@ -86,14 +105,16 @@ its own checkpoint.
 checkpoint, so the beta first starts the saved section through Mission Select.
 The start point must be available in this profile. The beta checks the
 section and difficulty again before handing the snapshot to the game. A
-mismatch stops the manual restore. Each manual save and quicksave records
+mismatch or a change to the selected snapshot during the transition
+stops the manual restore. Each manual save and quicksave records
 the difficulty you were playing on.
 
 A loading screen covers the transition and blocks gameplay input. The beta
 requests a skip for the mission intro as loading permits. Normal story
 movies and audio settings are unchanged. A mission transition can wait up
 to two minutes and the native restore has a separate 15-second timeout.
-Pause and choose **Cancel Manual Load** to stop waiting. This leaves you
+Pausing and resuming keeps the loading screen and the original deadline.
+Choose **Cancel Manual Load** while waiting to stop the restore. This leaves you
 in the mission that has loaded. Reopen pause for the normal options.
 
 The reader checks file size, format, title ID, context, snapshot structure
@@ -105,6 +126,18 @@ does not establish where a file came from.
 
 - Save in two different slots. Cancel an overwrite and a deletion, then
   restart the game and confirm the original slots still load.
+- After a failed save, reach a native autosave. Check that the manual file
+  stayed unchanged and Restart Last Checkpoint uses the new autosave.
+- Pause during a cross-mission load. Resume with Back and with Start. Check
+  that the temporary checkpoint stays hidden. Repeat with Cancel Manual Load.
+- On a disposable profile, replace a slot while its delete prompt is open.
+  Confirm and check that the replacement survives. Delete a damaged copy
+  and verify the other slots are intact.
+- Change a numbered slot after confirming an overwrite or fill an empty
+  slot before the save finishes. Verify the newer file survives. Change a
+  slot during a cross-mission load and check that the restore cancels.
+- From main-menu settings, try to bind a quick key to another action.
+  Check that the warning appears and the original binding survives a restart.
 - Load a different mission and difficulty. Verify the location, objectives
   and difficulty. Check that Continue and Restart still use native checkpoints.
 - Rebind Quick Save and Quick Load. Check both menu hints and actual keys.

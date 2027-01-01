@@ -21,7 +21,9 @@ static constexpr const char* probe_difficulty_label(unsigned code) {
 }
 static std::vector<u8> probe_loaded;
 static std::vector<u8> probe_previous;
-static u32 probe_address;
+static u32 probe_address, probe_save_queue;
+static u8 probe_save_entry[12];
+static thread_local u64 probe_enqueued;
 static constexpr int quick_slot = 6;
 static std::filesystem::path probe_path(int index) {
     if (index == quick_slot) return fs_user_root() / "manual_saves" / "quicksave.kzs";
@@ -94,6 +96,113 @@ static bool probe_disk_read(int index, std::vector<u8>& slot, std::string& conte
     context.assign((const char*)slot.data()+64,strnlen((const char*)slot.data()+64,128));
     return slot[61] <= 4 && probe_context_ok(context);
 }
+static std::mutex probe_slot_mutex;
+// Bind destructive actions to the file shown by the picker, including its
+// profile. A damaged save need not have a valid header or checksum to do this.
+struct ProbeSlotFile {
+    std::filesystem::path path;
+    u64 device=0, id=0, size=0, modified=0, changed=0;
+    // Moving a file changes its path and change time. Check the other fields
+    // again after a move to catch a replacement during the operation.
+    bool same_file(const ProbeSlotFile& other) const {
+        return !path.empty() && !other.path.empty() && device==other.device &&
+            id==other.id && size==other.size && modified==other.modified;
+    }
+    bool matches(const ProbeSlotFile& other) const {
+        return path==other.path && changed==other.changed && same_file(other);
+    }
+};
+#ifdef _WIN32
+static ProbeSlotFile probe_slot_info(const std::filesystem::path& path,HANDLE file) {
+    BY_HANDLE_FILE_INFORMATION info{};
+    FILE_BASIC_INFO basic{};
+    if (!GetFileInformationByHandle(file,&info) ||
+        !GetFileInformationByHandleEx(file,FileBasicInfo,&basic,sizeof basic) ||
+        (info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT))) return {};
+    return {path,info.dwVolumeSerialNumber,((u64)info.nFileIndexHigh<<32)|info.nFileIndexLow,
+        ((u64)info.nFileSizeHigh<<32)|info.nFileSizeLow,
+        ((u64)info.ftLastWriteTime.dwHighDateTime<<32)|info.ftLastWriteTime.dwLowDateTime,
+        (u64)basic.ChangeTime.QuadPart};
+}
+static ProbeSlotFile probe_slot_file(const std::filesystem::path& path) {
+    HANDLE file=CreateFileW(path.c_str(),FILE_READ_ATTRIBUTES,FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,
+        nullptr,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT,nullptr);
+    if (file==INVALID_HANDLE_VALUE) return {};
+    const auto target=probe_slot_info(path,file);
+    CloseHandle(file);
+    return target;
+}
+static bool probe_remove_file(const std::filesystem::path& path,const ProbeSlotFile& target) {
+    // Delete through the checked handle. Do not reopen by name after checking.
+    HANDLE file=CreateFileW(path.c_str(),FILE_READ_ATTRIBUTES|DELETE,FILE_SHARE_READ,
+        nullptr,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT,nullptr);
+    if (file==INVALID_HANDLE_VALUE) return false;
+    FILE_DISPOSITION_INFO disposition{TRUE};
+    const bool ok=target.matches(probe_slot_info(path,file)) &&
+        SetFileInformationByHandle(file,FileDispositionInfo,&disposition,sizeof disposition);
+    CloseHandle(file);
+    return ok;
+}
+#else
+static ProbeSlotFile probe_slot_file(const std::filesystem::path& path) {
+    struct stat s{};
+    if (lstat(path.c_str(),&s) || !S_ISREG(s.st_mode)) return {};
+    return {path,(u64)s.st_dev,(u64)s.st_ino,(u64)s.st_size,
+        (u64)s.st_mtim.tv_sec*1000000000ull+s.st_mtim.tv_nsec,
+        (u64)s.st_ctim.tv_sec*1000000000ull+s.st_ctim.tv_nsec};
+}
+static bool probe_remove_file(const std::filesystem::path& path,const ProbeSlotFile& target) {
+    if (!target.matches(probe_slot_file(path))) return false;
+    // Linux has no unlink-by-handle. Move aside without overwriting anything
+    // and verify what actually moved before unlinking it, never the live slot.
+    auto staged=path;
+    staged+=".deleting";
+    if (renameat2(AT_FDCWD,path.c_str(),AT_FDCWD,staged.c_str(),RENAME_NOREPLACE)) return false;
+    if (target.same_file(probe_slot_file(staged)) && !unlink(staged.c_str())) return true;
+    if (renameat2(AT_FDCWD,staged.c_str(),AT_FDCWD,path.c_str(),RENAME_NOREPLACE))
+        kz_log("manual saves: could not restore slot after cancelled deletion, check %s",staged.c_str());
+    return false;
+}
+#endif
+// Protect the numbered slot across the delay between leaving pause and
+// receiving the snapshot. F5 deliberately replaces only the quicksave.
+static std::filesystem::path probe_write_path;
+static ProbeSlotFile probe_write_target; // no file when saving to an empty slot
+static bool probe_move_new(const std::filesystem::path& from,const std::filesystem::path& to) {
+#ifdef _WIN32
+    return MoveFileExW(from.c_str(),to.c_str(),MOVEFILE_WRITE_THROUGH)!=0;
+#else
+    return !renameat2(AT_FDCWD,from.c_str(),AT_FDCWD,to.c_str(),RENAME_NOREPLACE);
+#endif
+}
+static bool probe_commit_numbered(const std::filesystem::path& path,const std::vector<u8>& data) {
+    if (path!=probe_write_path) return false;
+    auto staging=path;
+    staging+=".writing";
+    std::error_code ec;
+    // Only use our own staging directory. Leave any prior recovery files alone.
+    if (!std::filesystem::create_directory(staging,ec)) return false;
+    const auto next=staging/"next", previous=staging/"previous";
+    bool ok=false;
+    if (replace_file(next,data.data(),data.size())) {
+        if (probe_write_target.path.empty()) {
+            ok=probe_move_new(next,path);
+        } else if (probe_write_target.matches(probe_slot_file(path)) && probe_move_new(path,previous)) {
+            // Every move refuses to replace a file. If sync wins the final
+            // race, preserve both the live file and the prior slot.
+            ok=probe_write_target.same_file(probe_slot_file(previous)) && probe_move_new(next,path);
+            if (ok) std::filesystem::remove(previous,ec);
+            else if (!probe_move_new(previous,path))
+                kz_log("manual saves: slot changed during write, previous file retained in .writing/previous");
+        }
+    }
+    if (!ok) {
+        std::filesystem::remove(next,ec);
+        std::filesystem::remove(staging/"next.tmp",ec);
+    }
+    std::filesystem::remove(staging,ec);
+    return ok;
+}
 static bool probe_write(int index,const std::vector<u8>& data) {
     if (index<1 || index>quick_slot || !probe_context_ok(probe_context) || !probe_disk_snapshot(data.data(),data.size())) return false;
     if (!probe_difficulty_code || probe_difficulty_code > 4) return false;
@@ -103,18 +212,21 @@ static bool probe_write(int index,const std::vector<u8>& data) {
     memcpy(d.data()+52,"BCUS98234",9); memcpy(d.data()+64,probe_context.data(),probe_context.size());
     memcpy(d.data()+probe_disk_header,data.data(),data.size());
     if (!probe_disk_hash(d.data()+32,d.size()-32,d.data())) return false;
+    std::lock_guard<std::mutex> lock(probe_slot_mutex);
     std::error_code ec; const auto path=probe_path(index);
     std::filesystem::create_directories(path.parent_path(),ec);
-    return !ec && replace_file(path,d.data(),d.size());
+    if (ec) return false;
+    if (index==quick_slot) return replace_file(path,d.data(),d.size());
+    return probe_commit_numbered(path,d);
 }
 // First character encodes availability for the native menu. No save bytes
 // or unchecked strings are interpreted as menu markup or Lua.
 static std::string probe_row(int index) {
     const std::string prefix=index==quick_slot ? "QUICK - " : std::to_string(index)+". ";
     std::error_code ec;
-    const bool exists=std::filesystem::exists(probe_path(index),ec);
-    if (ec) return "!"+prefix+"UNAVAILABLE";
-    if (!exists) return "E"+prefix+"EMPTY";
+    const auto status=std::filesystem::symlink_status(probe_path(index),ec);
+    if (status.type()==std::filesystem::file_type::not_found) return "E"+prefix+"EMPTY";
+    if (ec || !std::filesystem::is_regular_file(status)) return "!"+prefix+"UNAVAILABLE";
     std::vector<u8> slot;
     std::string section;
     if (!probe_disk_read(index,slot,section)) return "X"+prefix+"UNREADABLE";
@@ -173,6 +285,8 @@ static std::atomic<bool> probe_skip_once{false};
 // load. Never carry a hotkey, in-flight write, or screen cover into a match.
 static void manual_leave_play(bool main_menu) {
     manual_gameplay_allowed=false;
+    manual_keys_visible=false;
+    manual_cover_paused=false;
     manual_soldier_world=0;
     quick_edge=0;
     manual_probe_request=0;
@@ -227,16 +341,24 @@ static bool probe_launch_ok(const std::vector<u8>& d) {
     return d.size()>probe_disk_header && d[61] && d[61]<=4 &&
         probe_disk_snapshot(d.data()+probe_disk_header,d.size()-probe_disk_header);
 }
+// Capture the selected slot before leaving the menu or queuing F8. The
+// scripting thread checks these bytes again when it can dispatch the read.
+static std::string probe_target_context;
+static bool probe_select_load(int index,const ProbeSlotFile* shown=nullptr) {
+    const auto path=probe_path(index);
+    const auto current=probe_slot_file(path);
+    if (current.path.empty() || (shown && !shown->path.empty() && !shown->matches(current))) return false;
+    return probe_disk_read(index,probe_target,probe_target_context) && current.matches(probe_slot_file(path));
+}
 static bool probe_begin(int index, ManualRoute stage) {
-    std::string context;
-    if (!probe_disk_read(index,probe_target,context) || !probe_launch_ok(probe_target)) {
+    if (!probe_launch_ok(probe_target)) {
         rsx::show_manual_notice(rsx::LoadCancelled);
         return false;
     }
     manual_selected_slot=index;
     rsx::show_manual_notice(rsx::ClearLoadNotice);
     probe_stage(stage,30000);
-    kz_log("manual saves: routing to %s difficulty %u",context.c_str(),(unsigned)probe_target[61]);
+    kz_log("manual saves: routing to %s difficulty %u",probe_target_context.c_str(),(unsigned)probe_target[61]);
     return true;
 }
 // Native deserializer at 0x4DA964 copies settings byte 0x48 to the
@@ -300,8 +422,12 @@ static std::string probe_menu(PPUContext& ctx,const char* op) {
         return "1";
     }
     if (!strcmp(op,"visible")) {
-        manual_cover_until=0;
+        manual_cover_paused=manual_cover_until.load()>GetTickCount64();
         return manual_probe_solo(ctx,false) ? "1":"0";
+    }
+    if (!strcmp(op,"resume")) {
+        manual_cover_paused=false;
+        return "1";
     }
     if (!strcmp(op,"return")) {
         if (stage!=ManualRoute::Returning) {
@@ -319,10 +445,13 @@ static std::string probe_menu(PPUContext& ctx,const char* op) {
     }
     if (!strcmp(op,"waiting")) return stage==ManualRoute::Waiting ? "1":"0";
     if (!strcmp(op,"cancel")) {
-        manual_cover_until=0;
         auto expected=ManualRoute::Waiting;
-        if (probe_route.compare_exchange_strong(expected,ManualRoute::Idle))
+        if (probe_route.compare_exchange_strong(expected,ManualRoute::Idle)) {
+            manual_cover_until=0;
+            manual_cover_paused=false;
+            probe_skip_once=false;
             kz_log("manual saves: user cancelled pending restore from pause");
+        }
         return "0";
     }
     if (stage==ManualRoute::Armed && probe_launch_ok(probe_target)) {
@@ -355,9 +484,15 @@ static std::string probe_menu(PPUContext& ctx,const char* op) {
         // The menu script only needs a display label and a one-character
         // availability flag. Read each slot once and recheck on selection.
         static thread_local char display_state[quick_slot]{};
-        if (verb=="row") {
+        static ProbeSlotFile displayed[quick_slot], selected;
+        if (verb=="row" || (verb=="deleterow" && !lobby)) {
+            std::lock_guard<std::mutex> lock(probe_slot_mutex);
+            selected={};
+            auto& file=displayed[index-1];
+            file=probe_slot_file(probe_path(index));
             const auto row=probe_row(index);
             display_state[index-1]=row[0];
+            if (verb=="deleterow" && file.path.empty() && row[0]!='E') display_state[index-1]='!';
             kz_log("manual saves: preparing row %d state %c",index,row[0]);
             return row.substr(1);
         }
@@ -370,24 +505,51 @@ static std::string probe_menu(PPUContext& ctx,const char* op) {
             kz_log("manual saves: selected slot %d state %c",index,row[0]);
             return row.substr(0,1);
         }
+        if (verb=="deletestate" && !lobby) {
+            std::lock_guard<std::mutex> lock(probe_slot_mutex);
+            selected={};
+            const auto& file=displayed[index-1];
+            if (!file.matches(probe_slot_file(probe_path(index)))) {
+                rsx::show_manual_notice(rsx::DeleteFailed);
+                return "!";
+            }
+            selected=file;
+            return probe_row(index).substr(0,1);
+        }
         kz_log("manual saves: %s requested",op);
-        if (lobby) return verb=="campaign" && probe_begin(index,ManualRoute::Lobby) ? "1":"0";
+        if (lobby) {
+            if (verb!="campaign") return "0";
+            if (!probe_select_load(index,&displayed[index-1])) {
+                rsx::show_manual_notice(rsx::LoadCancelled);
+                return "0";
+            }
+            return probe_begin(index,ManualRoute::Lobby) ? "1":"0";
+        }
         if (verb=="campaign") return "0";
         if (index==quick_slot && verb!="load" && verb!="delete") return "0";
         if (!manual_probe_solo(ctx) || !manual_player_ready()) return "0";
-        const auto row=probe_row(index);
         if (verb=="delete") {
-            const auto path=probe_path(index);
-            std::error_code ec;
-            const bool ok=row[0]=='V' && std::filesystem::is_regular_file(std::filesystem::symlink_status(path,ec)) &&
-                std::filesystem::remove(path,ec);
+            std::lock_guard<std::mutex> lock(probe_slot_mutex);
+            const bool ok=probe_remove_file(probe_path(index),selected);
+            selected={};
             kz_log("manual saves: delete slot %d result %d",index,(int)ok);
             rsx::show_manual_notice(ok ? rsx::SlotDeleted : rsx::DeleteFailed);
             return "0";
         }
         const int action=verb=="load" ? 2 : (verb=="save" || verb=="replace") ? 1 : 0;
-        if (!action || row[0]=='!' || (verb=="save" && row[0]!='E') || (action==2 && row[0]!='V')) {
-            rsx::show_manual_notice(rsx::SaveFailed);
+        if (!action) return "0";
+        if (action==1) {
+            std::lock_guard<std::mutex> lock(probe_slot_mutex);
+            const auto path=probe_path(index);
+            const auto& shown=displayed[index-1];
+            if (verb=="replace" ? !shown.matches(probe_slot_file(path)) : probe_row(index)[0]!='E') {
+                rsx::show_manual_notice(rsx::SaveFailed);
+                return "0";
+            }
+            probe_write_path=path;
+            probe_write_target=verb=="replace" ? shown : ProbeSlotFile{};
+        } else if (!probe_select_load(index,&displayed[index-1])) {
+            rsx::show_manual_notice(rsx::LoadCancelled);
             return "0";
         }
         manual_selected_slot=index;
@@ -408,6 +570,8 @@ static bool probe_can_restore(u32 manager) {
         probe_matches_checkpoint(probe_loaded.data()+probe_disk_header,probe_loaded.size()-probe_disk_header,P(at),n);
 }
 static bool probe_prepare_capture(u32 manager) {
+    if (!probe_manager_idle(manager)) return false;
+    probe_save_queue=0;
     probe_address=ld32(P(manager+0x34));
     const u32 n=ld32(P(manager+0x38));
     if (!probe_disk_range(probe_address,probe_disk_capacity)) {
@@ -422,6 +586,69 @@ static bool probe_prepare_capture(u32 manager) {
     probe_previous.assign(P(probe_address),P(probe_address)+n);
     return true;
 }
+// The script returning "queued" confirms only that Lua ran. A save must
+// produce a snapshot immediately or leave one identifiable queue entry.
+// Never wait for an arbitrary later change to the checkpoint buffer.
+static bool probe_capture_buffer(u32 world) {
+    const u32 m=world+0x17C;
+    return world && manual_probe_game()==world && probe_disk_range(m,0x44) &&
+        ld32(P(m))==0x00F39640 && ld32(P(m+0x34))==probe_address &&
+        probe_disk_range(probe_address,probe_disk_capacity) && !probe_previous.empty() &&
+        !ld32(P(m+0x2c)) && !ld32(P(m+0x30));
+}
+static bool probe_unmodified(u32 m) {
+    return ld32(P(m+0x38))==probe_previous.size() &&
+        !memcmp(probe_previous.data(),P(probe_address),probe_previous.size());
+}
+static bool probe_same_save(u32 m) {
+    return ld32(P(m+8))==1 && ld32(P(m+12))==probe_save_queue &&
+        probe_disk_range(probe_save_queue,sizeof probe_save_entry) &&
+        !memcmp(P(probe_save_queue),probe_save_entry,sizeof probe_save_entry);
+}
+static void probe_fail_capture() {
+    int saving=1;
+    if (manual_probe_disk_pending.compare_exchange_strong(saving,0)) {
+        rsx::show_manual_notice(rsx::SaveFailed);
+        kz_log("manual saves: no matching native save request or snapshot");
+    }
+}
+static void probe_finish_capture(PPUContext& ctx,u32 world,bool dispatch) {
+    if (!probe_capture_buffer(world)) { probe_fail_capture(); return; }
+    const u32 m=world+0x17C, at=probe_address;
+    if (ld32(P(m+8))) {
+        if (dispatch && ld32(P(m+8))==1) {
+            const u32 queue=ld32(P(m+12));
+            if (!probe_disk_range(queue,sizeof probe_save_entry) || ld32(P(queue))>2 || P(queue+4)[0]) {
+                probe_fail_capture(); return;
+            }
+            probe_save_queue=queue;
+            memcpy(probe_save_entry,P(queue),sizeof probe_save_entry);
+            ++probe_enqueued;
+        }
+        // Another update hook can run before the one that consumes the entry.
+        if (probe_same_save(m) && probe_unmodified(m) && manual_probe_solo(ctx,false)) return;
+        probe_fail_capture(); return;
+    }
+    if (probe_unmodified(m)) { probe_fail_capture(); return; }
+    const u32 n=ld32(P(m+0x38)), old_n=(u32)probe_previous.size();
+    std::vector<u8> data;
+    if (probe_matches_checkpoint(P(at),n,probe_previous.data(),old_n)) data.assign(P(at),P(at)+n);
+    memcpy(P(at),probe_previous.data(),old_n);
+    st32(P(m+0x38),old_n);
+    // A callback may change modes. Restore the checkpoint before checking
+    // whether the original player still owns this manual save.
+    if (manual_probe_disk_pending.load()!=1 || manual_probe_world.load()!=world ||
+        !manual_probe_solo(ctx,false)) {
+        manual_leave_play(false);
+        return;
+    }
+    const int index=probe_index.load();
+    const bool ok=!data.empty() && probe_write(index,data);
+    rsx::show_manual_notice(ok ? (index==quick_slot ? rsx::QuickSaveComplete : index) : rsx::SaveFailed);
+    kz_log("manual saves: slot %d %s, %u bytes, %s, previous checkpoint buffer restored",
+        index,ok?"written":"capture failed",n,probe_context.c_str());
+    manual_probe_disk_pending=0;
+}
 // The direct native restore call cannot be intercepted using only the dispatch
 // table (the recompiled module calls it directly). Instead intercept its two
 // virtual world-update entry points. In native state 2, with file I/O finished,
@@ -432,7 +659,17 @@ static void probe_disk_tick(PPUFunc* orig, PPUContext& ctx, u8* base) {
     static thread_local bool nested = false;
     static thread_local u32 last_state = ~0u;
     const int pending=manual_probe_disk_pending.load();
-    if (nested || (pending!=1 && pending!=2)) { last_state = ~0u; orig(ctx, base); return; }
+    if (nested) { orig(ctx,base); return; }
+    if (!pending) {
+        last_state=~0u;
+        // CreateSaveGame can run inside this update. Observe consumption
+        // here too, before a later update can start another checkpoint.
+        const auto before=probe_enqueued;
+        orig(ctx,base);
+        if (before!=probe_enqueued && manual_probe_disk_pending.load()==1)
+            probe_finish_capture(ctx,manual_probe_world.load(),false);
+        return;
+    }
     if (!manual_probe_solo(ctx, false)) {
         manual_leave_play(false);
         orig(ctx,base);
@@ -446,52 +683,20 @@ static void probe_disk_tick(PPUFunc* orig, PPUContext& ctx, u8* base) {
         kz_log("manual saves: operation %d cancelled (world/mode/time changed)",cancelled); orig(ctx, base); return;
     }
     if (!probe_disk_range(manager, 0x44) || ld32(P(manager)) != 0x00F39640) {
+        if (pending==1) probe_fail_capture();
         orig(ctx, base); return;
     }
     const u32 before_state = ld32(P(manager + 4));
     if (before_state != last_state) { last_state = before_state; kz_log("manual saves: disk load native state %u", before_state); }
     if (pending==1) {
-        const u32 count=ld32(P(manager+8)), queue=ld32(P(manager+12));
-        if ((count && (count!=1 || !probe_disk_range(queue,12) || ld32(P(queue))>2 || P(queue+4)[0])) ||
-            ld32(P(manager+0x2c)) || ld32(P(manager+0x30))) {
-            kz_log("manual saves: unexpected native queue or file activity, skipping capture");
-            rsx::show_manual_notice(rsx::SaveFailed);
-            manual_probe_disk_pending=0; orig(ctx,base); return;
-        }
-        const auto& previous=probe_previous;
-        const u32 at=probe_address, old_n=(u32)previous.size();
-        if (at!=ld32(P(manager+0x34)) || !probe_disk_range(at,probe_disk_capacity) || !old_n) {
-            rsx::show_manual_notice(rsx::SaveFailed);
-            kz_log("manual saves: no valid previous checkpoint"); manual_probe_disk_pending=0; orig(ctx,base); return;
+        if (!probe_capture_buffer(world) || !probe_same_save(manager) || !probe_unmodified(manager)) {
+            probe_fail_capture();
+            orig(ctx,base);
+            return;
         }
         nested=true; orig(ctx,base); nested=false;
-        if (manual_probe_game()!=world || !probe_disk_range(manager,0x44) || ld32(P(manager))!=0x00F39640 || ld32(P(manager+0x34))!=at ||
-            !probe_disk_range(at,probe_disk_capacity) || ld32(P(manager+0x2c)) || ld32(P(manager+0x30))) {
-            rsx::show_manual_notice(rsx::SaveFailed);
-            kz_log("manual saves: manager changed during capture, check the campaign checkpoint"); manual_probe_disk_pending=0; return;
-        }
-        const u32 n=ld32(P(manager+0x38));
-        const bool changed=n!=old_n || memcmp(previous.data(),P(at),old_n)!=0;
-        if (!changed) {
-            if (!manual_probe_solo(ctx, false)) manual_leave_play(false);
-            return;
-        }
-        std::vector<u8> data;
-        if (probe_matches_checkpoint(P(at),n,previous.data(),old_n)) data.assign(P(at),P(at)+n);
-        memcpy(P(at),previous.data(),old_n); st32(P(manager+0x38),old_n);
-        // A native callback can change modes. Restore the checkpoint first,
-        // then recheck ownership before committing anything to a custom slot.
-        if (manual_probe_disk_pending.load()!=pending || manual_probe_world.load()!=world ||
-            !manual_probe_solo(ctx, false)) {
-            manual_leave_play(false);
-            return;
-        }
-        const int index=probe_index.load();
-        const bool ok=!data.empty() && probe_write(index,data);
-        rsx::show_manual_notice(ok ? (index==quick_slot ? rsx::QuickSaveComplete : index) : rsx::SaveFailed);
-        kz_log("manual saves: slot %d %s, %u bytes, %s, previous checkpoint buffer restored",
-            index,ok?"written":"capture failed",n,probe_context.c_str());
-        manual_probe_disk_pending=0; return;
+        probe_finish_capture(ctx,world,false);
+        return;
     }
     if (before_state != 2) { orig(ctx, base); return; }
     const u32 io = ld32(P(manager + 0x30));
@@ -532,7 +737,10 @@ static void probe_disk_tick(PPUFunc* orig, PPUContext& ctx, u8* base) {
         }
         if (state != 2) {
             manual_probe_disk_pending = false;
-            if (manual_restore_cover()) manual_cover_until=GetTickCount64()+350;
+            // A paused restore still finishes. Do not revive a full timeout
+            // on resume just because the menu temporarily hid the cover.
+            const auto now=GetTickCount64();
+            if (manual_cover_until.load()>now) manual_cover_until=now+350;
             kz_log("manual saves: disk buffer supplied (%u bytes), native state %u, previous native buffer restored; verify gameplay", n, state);
         }
     } else {

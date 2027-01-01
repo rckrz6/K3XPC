@@ -1,6 +1,7 @@
 #include "pad_map.h"
 #include "steam_pad.h"
 #include "kbm_state.h"
+#include "manual_notice.h"
 #include "gcm.h"
 #include "hands.h"
 #include "hle.h"
@@ -148,7 +149,26 @@ static void controls_save() {
 }
 static const struct Slide { const char* label; std::atomic<float>& value; float least, most, step; } slides[SLIDE_COUNT] = { { "MOUSE SENSITIVITY", mouse_speed, .1f, 41, .1f }, { "AIM SENSITIVITY", aim_speed, 10, 200, 1 }, { "VEHICLE SENSITIVITY", vehicle_speed, .1f, 41, .1f }, { "VEHICLE VERTICAL", vehicle_up, 10, 200, 1 } };
 static bool slide_set(int s, float v) { auto& d = slides[s]; if (!(v > 0)) return false; v = std::min(std::max(std::round(v / d.step) * d.step, d.least), d.most); if (std::fabs(v - d.value) < d.step / 2) return false; d.value = v; return true; }
-static void controls_default() { sliders_moved = now_ms(); mouse_speed = 10; aim_speed = 100; vehicle_speed = 10; vehicle_up = 70; invert_x = invert_y = aim_assist = toggle_aim = false; toggle_sprint = toggle_crouch = true; /* as the user wants a first start, 28 December 2026 */ for (int a = 0; a < A_COUNT; a++) bound[a] = kbm_actions[a].key; bindings_version++; }
+static int editable_actions() {
+#if KZ_GAME == 3 && (defined(_WIN32) || defined(K2XPC_LINUX))
+    if (manual_probe_installed && !manual_keys_visible) return A_QUICK_SAVE;
+#endif
+    return A_COUNT;
+}
+static bool hidden_key(int key, int count) {
+#if KZ_GAME == 3 && (defined(_WIN32) || defined(K2XPC_LINUX))
+    for (int a = count; key && a < A_COUNT; ++a) if (bound[a] == key) {
+        rsx::show_manual_notice(rsx::QuickKeyConflict);
+        return true;
+    }
+#endif
+    return false;
+}
+static void controls_default(int count = A_COUNT) {
+    sliders_moved = now_ms(); mouse_speed = 10; aim_speed = 100; vehicle_speed = 10; vehicle_up = 70; invert_x = invert_y = aim_assist = toggle_aim = false; toggle_sprint = toggle_crouch = true;
+    for (int a = 0; a < count; a++) bound[a] = kbm_actions[a].key;
+    bindings_version++;
+}
 static void controls_load() {
     controls_default(); std::ifstream f(controls_file()); std::string k, v; while (f >> k >> v) {
         if (k == "sensitivity") slide_set(SLIDE_MOUSE, (float)atof(v.c_str())); else if (k == "vehicle_sensitivity") slide_set(SLIDE_VEHICLE, (float)atof(v.c_str())); else if (k == "vehicle_vertical") slide_set(SLIDE_VEHICLE_UP, (float)atof(v.c_str())); else if (k == "invert") invert_y = v == "1"; else if (k == "invert_x") invert_x = v == "1"; else if (k == "aim_scaled_sensitivity") slide_set(SLIDE_AIM, (float)atof(v.c_str())); else if (k == "aim_sensitivity" || k == "aim_scaled") {} /* up to 1.2.1 aiming did not go with the zoom, or only when asked to: a number chosen then means something else now */ else if (k == "aim_assist") aim_assist = v == "1"; else if (k == "aim_toggle") toggle_aim = v == "1"; else if (k == "sprint_toggle") toggle_sprint = v == "1"; else if (k == "crouch_toggle") toggle_crouch = v == "1";
@@ -166,12 +186,26 @@ bool aim_assist_now() { return aim_assist && !net_online(); }
 std::string kbm_row_value(int r) { if (r == ROW_INVERT_X) return tr(invert_x ? "ON" : "OFF"); if (r == ROW_INVERT) return tr(invert_y ? "ON" : "OFF"); if (r == ROW_ASSIST) return tr(aim_assist_now() ? "ON" : "OFF"); if (r == ROW_AIM) return tr(toggle_aim ? "TOGGLE" : "HOLD"); if (r == ROW_SPRINT) return tr(toggle_sprint ? "TOGGLE" : "HOLD"); if (r == ROW_CROUCH) return tr(toggle_crouch ? "TOGGLE" : "HOLD"); if (r == ROW_RESET) return " "; return waiting == r ? std::string(tr("PRESS A KEY")) : kbm_key_name(bound[r - ROW_ACTIONS]); }
 int kbm_row_on(int r) { const bool on[ROW_ACTIONS] = { invert_x, invert_y, aim_assist_now(), toggle_aim, toggle_sprint, toggle_crouch }; return r >= 0 && r < ROW_ACTIONS && on[r]; }
 void kbm_row_press(int r) {
-    if (r < 0 || r >= ROW_COUNT) return; if (r == ROW_INVERT_X) invert_x = !invert_x; else if (r == ROW_INVERT) invert_y = !invert_y; else if (r == ROW_ASSIST) { if (net_online()) return; aim_assist = !aim_assist; } else if (r == ROW_AIM) toggle_aim = !toggle_aim; else if (r == ROW_SPRINT) toggle_sprint = !toggle_sprint; else if (r == ROW_CROUCH) toggle_crouch = !toggle_crouch; else if (r == ROW_RESET) { const bool kept = net_online() && aim_assist; controls_default(); if (kept) aim_assist = true; /* it is off here anyway, and was chosen for the campaign, Co-op and BOTZONE */ } else { waiting = r; rows_changed = true; return; } rows_changed = true; controls_save();
+    if (r < 0 || r >= ROW_COUNT) return; if (r == ROW_INVERT_X) invert_x = !invert_x; else if (r == ROW_INVERT) invert_y = !invert_y; else if (r == ROW_ASSIST) { if (net_online()) return; aim_assist = !aim_assist; } else if (r == ROW_AIM) toggle_aim = !toggle_aim; else if (r == ROW_SPRINT) toggle_sprint = !toggle_sprint; else if (r == ROW_CROUCH) toggle_crouch = !toggle_crouch; else if (r == ROW_RESET) {
+        // Check every default before changing anything. A hidden quick key
+        // may now use a default movement key, for example.
+        const int count = editable_actions();
+        for (int a = 0; a < count; ++a) if (hidden_key(kbm_actions[a].key, count)) return;
+        const bool kept = net_online() && aim_assist;
+        controls_default(count);
+        if (kept) aim_assist = true;
+    } else {
+        if (r - ROW_ACTIONS >= editable_actions()) return;
+        waiting = r; rows_changed = true; return;
+    }
+    rows_changed = true; controls_save();
 }
 static void key_chosen(int k) { // Esc keeps what it was, Delete leaves the action without a key. A key does one thing on foot, one in vehicles and one with the jetpack, so another action there loses it.
     const int a = waiting.exchange(-1) - ROW_ACTIONS; rows_changed = true; if (a < 0 || (k == 0x01 && a != A_PAUSE) || k == 0x43 || k == 0x57 || k == 0x15B || k == 0x15C) return; // F9, F11 and the Windows keys are taken
     if (k == 0x153 && a != A_PAUSE) k = 0;
-    if (k) for (int b = 0; b < A_COUNT; b++)
+    const int count = editable_actions();
+    if (a >= count || hidden_key(k, count)) return;
+    if (k) for (int b = 0; b < count; b++)
 #if KZ_GAME == 3 && (defined(_WIN32) || defined(K2XPC_LINUX))
         if (b != a && bound[b] == k && (a >= A_QUICK_SAVE || b >= A_QUICK_SAVE || kbm_actions[b].where == kbm_actions[a].where))
 #else

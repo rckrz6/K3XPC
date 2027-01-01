@@ -57,7 +57,7 @@ static std::mutex toast_lock; static std::condition_variable toast_cv; static Pi
 #if KZ_GAME == 3 && (defined(_WIN32) || defined(K2XPC_LINUX))
 static std::atomic<int> saved_slot{0};
 static std::atomic<bool> save_labels_ready{false};
-static constexpr int save_notice_count=DeleteFailed;
+static constexpr int save_notice_count=QuickKeyConflict;
 static Picture save_labels[save_notice_count];
 void show_manual_notice(int slot) {
     if (slot==ClearManualNotices) saved_slot.store(slot);
@@ -146,6 +146,7 @@ static void toast_painter() { // asleep until a trophy is completed
             switch (i+1) {
                 case SlotDeleted: label.name="Save deleted"; break;
                 case DeleteFailed: label.name="Delete failed"; break;
+                case QuickKeyConflict: label.name="Rebind Quick Save or Quick Load in solo campaign first"; break;
                 case SaveFailed: label.name="Save operation failed"; break;
                 case LoadCancelled: label.name="Load cancelled"; break;
                 case QuickSaveComplete: label.name="Quick save complete"; break;
