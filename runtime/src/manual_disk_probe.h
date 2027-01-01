@@ -149,6 +149,18 @@ static u8 probe_active_difficulty() {
     const u32 mode=ld32(P(settings+12));
     return mode<4 ? static_cast<u8>(mode+1) : 0;
 }
+// Caller has already checked weapon class, capacity and count bounds.
+static constexpr bool probe_ammo_matches(u32 cap, u32 loaded, u32 reserve, u32 rounds, u32 spare) {
+    if (loaded+reserve==rounds+spare || reserve==spare) return true;
+    // City Blocks: the native refill drew nine reserve rounds for eight empty slots.
+    return loaded==cap && rounds<cap && loaded+reserve+1==rounds+spare;
+}
+static_assert(probe_ammo_matches(32,32,215,24,224));
+static_assert(probe_ammo_matches(32,32,216,24,224));
+static_assert(probe_ammo_matches(32,32,224,24,224));
+static_assert(!probe_ammo_matches(32,32,214,24,224));
+static_assert(!probe_ammo_matches(32,31,216,24,224));
+static_assert(!probe_ammo_matches(32,32,223,32,224));
 // Same equipped-item accessor and magazine layout used by cheats_soldier.
 // Only copy reloadable magazines. Never persist a pointer or touch grenades.
 static bool probe_magazines(PPUContext& ctx,u8* base,u32 who,bool restore) {
@@ -190,7 +202,7 @@ static bool probe_magazines(PPUContext& ctx,u8* base,u32 who,bool restore) {
                 probe_ammo_attempt,i,kind,loaded,cap,reserve,(u32)be(m,4),rounds,(u32)be(m+4,4),spare);
             if (be(m,4)!=kind || be(m+4,4)!=cap || rounds>cap || spare>65535) continue;
             // Native restore may transfer reserve into the gun or just refill it.
-            if (loaded+reserve!=rounds+spare && reserve!=spare) continue;
+            if (!probe_ammo_matches(cap,loaded,reserve,rounds,spare)) continue;
             st32(P(counts+16),rounds); st32(P(counts+12),spare);
             kz_log("manual saves: mag %d restored %u/%u reserve %u (native %u + %u)",i,rounds,cap,spare,loaded,reserve);
         }
