@@ -16,6 +16,13 @@ That is why the feature is unavailable in regular userdata.
   save callbacks into disk writes, using a transactional SaveStore. The engine
   also uses a scratch savegame/savedata.dat in its cache. The existing host
   implementation is not a general savestate serializer.
+- A live local solo-campaign pause in the user's 1.14 executable established
+  profile mode 0, noncompetitive and nonsplit flags, session type 0, world
+  vtable 0x00F78B40 and mode vtable 0x00F7DFB0. The latter's co-op slot points
+  to a constant -1 stub, not a boolean zero. The probe now requires the
+  observed native types and rejects other or active-session states, instead
+  of relying on the misleading Lua IsCampaign/IsCoopGame results. Other
+  modes and game variants have not been tested.
 - The game's recompiled module can be loaded from the existing test install.
   The probe uses the same runtime interface and does not require another copy
   of the game archives. No game assets are included in the CI artifact.

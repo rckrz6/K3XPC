@@ -448,7 +448,7 @@ bool kz3_split(), kz3_cut_scene(), kz3_death_camera(), kz3_mouse_for_view(), kz3
 u32 kz3_player(), kz3_soldier();
 u64 fs_archive_quiet_ms();
 static u32 manual_probe_game() { return ld32(P(0x141C030)); }
-static bool manual_probe_solo(PPUContext& ctx, bool gameplay = true, bool report = false) {
+static bool manual_probe_solo(PPUContext&, bool gameplay = true, bool report = false) {
     auto deny = [&](const char* reason) {
         if (report) kz_log("manual save probe: unavailable (%s)", reason);
         return false;
@@ -459,26 +459,37 @@ static bool manual_probe_solo(PPUContext& ctx, bool gameplay = true, bool report
     if (gameplay && (film_state != FILM_NONE || kz3_film_on() || kz3_cut_scene() || kz3_death_camera()))
         return deny("film, cutscene or death camera");
     const u32 world = manual_probe_game(), profile = ld32(P(0x15FCF80 + 0x778));
-    if (!world || !profile || !guest_mapped(profile + 0x104) || !guest_mapped(world + 0x124)) return deny("game or profile not ready");
-    // The game's own IsCampaign binding returns mode == 1; its separate IsCoopGame
-    // binding asks the current game-mode object (not just the split-screen flag).
+    if (!world || !profile || !guest_mapped(profile + 0x108) || !guest_mapped(world + 0x124)) return deny("game or profile not ready");
+    // The local campaign has EGameMode Campaign=0, confirmed in a live solo pause.
+    // The script IsCampaign binding checks 1 instead; it is not a suitable gate.
+    // Mode 0 alone is insufficient: require the observed world and game-mode
+    // types, as well as the offline, noncompetitive and nonsplit state.
     const u32 campaign = ld32(P(profile + 0x104));
-    if (campaign != 1) {
-        if (report) kz_log("manual save probe: campaign mode = %u (expected 1)", campaign);
+    if (campaign != 0) {
+        if (report) kz_log("manual save probe: campaign mode = %u (expected 0)", campaign);
         return false;
     }
     if (kz3_split()) return deny("split-screen");
+    if (P(profile + 0x108)[0]) return deny("competitive game");
+    if (ld32(P(world)) != 0x00F78B40) return deny("unverified world type");
+    // The native session predicate at 0x4D5B14 identifies types 1..3 as active.
+    const u32 session = ld32(P(0x15FCF80 + 0x78C));
+    if (session) {
+        if (!guest_mapped(session + 0x14)) return deny("session not ready");
+        const u32 type = ld32(P(session + 0x14));
+        if (type != 0) return deny("active or unverified session type");
+        if (report) kz_log("manual save probe: inactive session type %u", type);
+    }
     const u32 mode = ld32(P(world + 0x124));
     if (!mode || !guest_mapped(mode)) return deny("game mode not ready");
     const u32 table = ld32(P(mode));
-    if (!table || !guest_mapped(table + 0x14)) return deny("game mode table unavailable");
+    if (table != 0x00F7DFB0 || !guest_mapped(table + 0x14)) return deny("unverified game mode type");
     const u32 op = ld32(P(table + 0x14));
-    if (!op || !guest_mapped(op + 4)) return deny("coop descriptor unavailable");
+    if (op != 0x01389E80 || !guest_mapped(op + 4)) return deny("unverified coop descriptor");
     const u32 code = ld32(P(op));
-    if (code < kz_text_begin || code >= kz_text_end || (code & 3) || !kz_func_table[(code - kz_text_begin) / 4]) return deny("coop predicate unavailable");
-    PPUContext c = ctx;
-    GuestFrame frame(c, 0x200);
-    if ((u32)guest_fn(c, op, mode) != 0) return deny("co-op");
+    // This exact slot in the tested solo mode is a constant -1 stub (li r3,-1;
+    // blr), not a boolean false. Never accept -1 from an arbitrary mode object.
+    if (code != 0x00870E78 || code < kz_text_begin || code >= kz_text_end || !kz_func_table[(code - kz_text_begin) / 4]) return deny("unverified coop predicate");
     if (report) kz_log("manual save probe: solo campaign menu allowed");
     return true;
 }
@@ -713,15 +724,19 @@ static void manual_probe_time(PPUContext& ctx, u8* base) {
     if (!inside && requested) {
         if (GetTickCount64() - manual_probe_since.load() > 5000 || manual_probe_world.load() != manual_probe_game()) {
             manual_probe_request = 0;
-            kz_log("manual save probe: cancelled (no safe gameplay tick or level changed)");
+            kz_log("manual save probe: cancelled (no safe gameplay tick or level changed): game=%d input=%d player=%d soldier=%d film=%d quiet=%llu stack-empty=%d",
+                (int)kz3_in_game(), (int)kz3_mouse_for_view(), (int)(kz3_player()!=0), (int)(kz3_soldier()!=0), (int)kz3_film_on(),
+                (unsigned long long)fs_archive_quiet_ms(), (int)(guest_mapped(top) && guest_mapped(bottom) && ld32(P(top)) == ld32(P(bottom))));
         } else if (kz3_in_game() && kz3_mouse_for_view() && manual_probe_solo(ctx)
             && kz3_player() && kz3_soldier() && fs_archive_quiet_ms() > 1000
             && guest_mapped(top) && guest_mapped(bottom) && ld32(P(top)) == ld32(P(bottom))) {
             if (manual_probe_request.exchange(0) == requested) {
                 inside = true;
+                // The verified native mode gate above covers both operations; the
+                // two Lua predicates have different semantics in the local campaign.
                 const char* source = requested == 1
-                    ? "if gGame == nil then return 'rejected: no game' end; local c = gGame:IsCampaign(); local o = gGame:IsCoopGame(); if not (c == true or c == 1) or not (o == false or o == 0) then return 'rejected: not solo campaign' end; gGame:CreateSaveGame(); return 'native save requested'"
-                    : "if gGame == nil then return 'rejected: no game' end; local c = gGame:IsCampaign(); local o = gGame:IsCoopGame(); if not (c == true or c == 1) or not (o == false or o == 0) then return 'rejected: not solo campaign' end; gGame:LoadSaveGame(); return 'native restore requested'";
+                    ? "if gGame == nil then return 'rejected: no game' end; gGame:CreateSaveGame(); return 'native save requested'"
+                    : "if gGame == nil then return 'rejected: no game' end; gGame:LoadSaveGame(); return 'native restore requested'";
                 PPUContext c = ctx;
                 GuestFrame frame(c, 0x200);
                 auto call = [&](u32 f) { kz_func_table[(f - kz_text_begin) / 4](c, base); };
