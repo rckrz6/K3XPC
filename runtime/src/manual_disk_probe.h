@@ -21,6 +21,9 @@ static constexpr const char* probe_difficulty_label(unsigned code) {
 }
 static std::vector<u8> probe_loaded;
 static std::vector<u8> probe_previous;
+// Index zero is reserved for a validation capture. Never write it to a slot.
+static constexpr int stream_check_index=0;
+static constexpr int verified_stream_read=3;
 static u32 probe_address, probe_save_queue;
 static u8 probe_save_entry[12];
 static unsigned probe_settle_ticks;
@@ -84,8 +87,8 @@ static bool probe_matches_checkpoint(const u8* data,size_t n,const u8* checkpoin
         !memcmp(data,checkpoint,8);
 }
 // A checkpoint can span several streamed sections. The saved start node
-// stays fixed as play advances. Only infer a Mission Select offset when
-// the section list, active IDs and settings all agree on forward progress.
+// stays fixed as play advances. This describes the snapshot only and
+// must never be used as an index into the Mission Select menu.
 static constexpr int probe_section_offset(const u8* d) {
     const unsigned count=d[7], active=d[5];
     if (!count || count>56 || d[6]!=active || d[64+77]!=active ||
@@ -399,7 +402,7 @@ static std::string probe_menu(PPUContext& ctx,const char* op) {
     if (lobby) ++op;
     const bool frontend=lobby || !strcmp(op,"lobby") || !strcmp(op,"launch") ||
         !strcmp(op,"return") || (probe_route.load()==ManualRoute::Armed &&
-        (!strcmp(op,"level") || !strcmp(op,"node") || !strcmp(op,"offset") || !strcmp(op,"difficulty") ||
+        (!strcmp(op,"level") || !strcmp(op,"node") || !strcmp(op,"difficulty") ||
          !strcmp(op,"started") || !strcmp(op,"failed")));
     const auto mode=frontend ? (probe_frontend_allowed() ? ManualMode::Transition : ManualMode::Blocked)
                              : manual_mode();
@@ -483,11 +486,6 @@ static std::string probe_menu(PPUContext& ctx,const char* op) {
         const unsigned level=(unsigned)be(launch+80,2), node=launch[76];
         if (!strcmp(op,"level")) return std::to_string(level);
         if (!strcmp(op,"node")) return std::to_string(node);
-        if (!strcmp(op,"offset")) {
-            const int delta=probe_section_offset(probe_target.data()+probe_disk_header);
-            kz_log("manual saves: level %u base node %u active section %u offset %d",level,node,(unsigned)launch[77],delta);
-            return std::to_string(delta>0 ? delta : 0);
-        }
         if (!strcmp(op,"difficulty")) return std::to_string(probe_target[61]);
         if (!strcmp(op,"started")) {
             manual_soldier_world.store(0);
@@ -631,6 +629,29 @@ static bool probe_unmodified(u32 m) {
     return ld32(P(m+0x38))==probe_previous.size() &&
         !memcmp(probe_previous.data(),P(probe_address),probe_previous.size());
 }
+// Only a verified City Blocks checkpoint can initiate this transition.
+// The saved section name is never interpolated into executable script.
+static bool probe_courtyard_pair(u32 manager) {
+    const u32 at=ld32(P(manager+0x34)), n=ld32(P(manager+0x38));
+    if (probe_target_context!="SP_Mission_13|Section_Courtyard_Battle" ||
+        probe_loaded!=probe_target || !probe_launch_ok(probe_loaded) ||
+        !probe_disk_range(at,probe_disk_capacity) || !probe_disk_snapshot(P(at),n)) return false;
+    const u8* src=P(at);
+    const u8* dst=probe_loaded.data()+probe_disk_header;
+    return probe_section_offset(src)==0 && src[5]==4 && probe_section_offset(dst)==1 &&
+        dst[8]==4 && dst[5]==5 && src[64+76]==5 && dst[64+76]==5 &&
+        be(src+64+80,2)==202 && be(dst+64+80,2)==202 &&
+        probe_active_difficulty()==probe_loaded[61];
+}
+static bool probe_stream_seed_intact(u32 world) {
+    const u32 m=world+0x17C;
+    // The native reader can own an I/O handle here. Its own readiness
+    // check runs before this comparison in probe_disk_tick.
+    return world && manual_probe_game()==world && probe_disk_range(m,0x44) &&
+        ld32(P(m))==0x00F39640 && ld32(P(m+0x34))==probe_address &&
+        probe_disk_range(probe_address,probe_disk_capacity) && !probe_previous.empty() &&
+        probe_unmodified(m) && probe_courtyard_pair(m);
+}
 static bool probe_same_save(u32 m) {
     return ld32(P(m+8))==1 && ld32(P(m+12))==probe_save_queue &&
         probe_disk_range(probe_save_queue,sizeof probe_save_entry) &&
@@ -660,7 +681,10 @@ static bool probe_advance_save(u32 m) {
 static void probe_fail_capture(const char* reason="manager unavailable") {
     int saving=1;
     if (manual_probe_disk_pending.compare_exchange_strong(saving,0)) {
-        rsx::show_manual_notice(rsx::SaveFailed);
+        if (probe_index.load()==stream_check_index) {
+            manual_cover_until=0;
+            rsx::show_manual_notice(rsx::LoadCancelled);
+        } else rsx::show_manual_notice(rsx::SaveFailed);
         kz_log("manual saves: capture stopped: %s (settle ticks %u)",reason,probe_settle_ticks);
     }
 }
@@ -709,7 +733,12 @@ static void probe_finish_capture(PPUContext& ctx,u32 world,bool dispatch,bool up
     }
     const u32 n=ld32(P(m+0x38)), old_n=(u32)probe_previous.size();
     std::vector<u8> data;
-    if (probe_matches_checkpoint(P(at),n,probe_previous.data(),old_n)) data.assign(P(at),P(at)+n);
+    const bool checking=probe_index.load()==stream_check_index;
+    const bool verified=checking && probe_loaded.size()>probe_disk_header &&
+        probe_restore_compatible(probe_loaded.data()+probe_disk_header,probe_loaded.size()-probe_disk_header,P(at),n);
+    if (checking) kz_log("manual saves: streamed snapshot bytes %u active %u count %u compatible %d",
+        n,n>=8 ? unsigned(P(at)[5]):0u,n>=8 ? unsigned(P(at)[7]):0u,int(verified));
+    else if (probe_matches_checkpoint(P(at),n,probe_previous.data(),old_n)) data.assign(P(at),P(at)+n);
     memcpy(P(at),probe_previous.data(),old_n);
     st32(P(m+0x38),old_n);
     // A callback may change modes. Restore the checkpoint before checking
@@ -720,6 +749,17 @@ static void probe_finish_capture(PPUContext& ctx,u32 world,bool dispatch,bool up
         return;
     }
     const int index=probe_index.load();
+    if (checking || index==stream_check_index) {
+        if (verified && probe_stream_seed_intact(world)) {
+            manual_probe_since=GetTickCount64();
+            manual_probe_request=stream_checked_request;
+        } else {
+            manual_cover_until=0;
+            rsx::show_manual_notice(rsx::LoadCancelled);
+        }
+        manual_probe_disk_pending=0;
+        return;
+    }
     const bool ok=!data.empty() && probe_write(index,data);
     rsx::show_manual_notice(ok ? (index==quick_slot ? rsx::QuickSaveComplete : index) : rsx::SaveFailed);
     kz_log("manual saves: slot %d %s, %u bytes, %s, previous checkpoint buffer restored",
@@ -798,7 +838,8 @@ static void probe_disk_tick(PPUFunc* orig, PPUContext& ctx, u8* base) {
     const u32 at = ld32(P(manager + 0x34)), old_n = ld32(P(manager + 0x38));
     const auto& slot=probe_loaded;
     if (slot.size() < probe_disk_header+64 || !probe_disk_range(at, probe_disk_capacity) ||
-        !probe_restore_compatible(slot.data()+probe_disk_header,slot.size()-probe_disk_header,P(at),old_n)) {
+        !(pending==verified_stream_read ? probe_stream_seed_intact(world) :
+          probe_restore_compatible(slot.data()+probe_disk_header,slot.size()-probe_disk_header,P(at),old_n))) {
         manual_probe_disk_pending = false;
         manual_cover_until=0;
         rsx::show_manual_notice(rsx::LoadCancelled);

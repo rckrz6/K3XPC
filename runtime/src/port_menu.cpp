@@ -479,6 +479,8 @@ static constexpr int quick_save_request = 4;
 // The arriving request may wait another frame for the archive to settle.
 // Keep checking the chosen snapshot until the native read is dispatched.
 static constexpr int routed_load_request = 5;
+static constexpr int stream_wait_request = 6;
+static constexpr int stream_checked_request = 7;
 static std::atomic<int> manual_probe_request{0};
 static std::atomic<u32> manual_probe_world{0};
 static std::atomic<u64> manual_probe_since{0};
@@ -724,7 +726,6 @@ if ceTrace("PORTjlaunch") == "1" then
     local data = gRoot:GetTag("levels")
     local level = 0 + ceTrace("PORTjlevel")
     local node = 0 + ceTrace("PORTjnode")
-    local offset = 0 + ceTrace("PORTjoffset")
     local code = 0 + ceTrace("PORTjdifficulty")
     local path = "campaign/chapter[1]/level"
     local count = 0 + data:GetData(path.."/count()")
@@ -736,16 +737,8 @@ if ceTrace("PORTjlaunch") == "1" then
             for j = 1, nodes do
                 local item = row.."/node["..j.."]"
                 if (0 + data:GetData(item.."/id/text()") == node and data:GetData(item.."/mode[1]/unlocked/text()") == "true") then
-                    if (j + offset <= nodes) then
-                        local target = row.."/node["..(j + offset).."]"
-                        if (data:GetData(target.."/mode[1]/unlocked/text()") == "true") then
-                            local candidate = 0 + data:GetData(target.."/id/text()")
-                            if (candidate >= 0 and candidate < 128) then
-                                node = candidate
-                                first = ix
-                            end
-                        end
-                    end
+                    -- A streamed section is not a position in the chapter menu.
+                    first = ix
                     break
                 end
             end
@@ -1125,12 +1118,15 @@ static void manual_probe_time(PPUContext& ctx, u8* base) {
     int queued = manual_probe_request.load();
     if (queued) {
         const bool quick = queued==quick_load_request || queued==quick_save_request;
-        const bool arriving = queued==routed_load_request;
+        const bool streaming=queued==stream_wait_request;
+        const bool checked_stream=queued==stream_checked_request;
+        const bool arriving=queued==routed_load_request || streaming || checked_stream;
+        static thread_local u64 poll_stream_at=0;
         const int requested = queued==1 || queued==quick_save_request ? 1 : 2;
         const bool changed_world = manual_probe_world.load() != manual_probe_game();
         const u64 elapsed=GetTickCount64()-manual_probe_since.load();
         const u64 archive_quiet=fs_archive_quiet_ms();
-        const bool expired = changed_world || elapsed > 5000;
+        const bool expired = changed_world || elapsed > (streaming ? 30000u : 5000u);
         const bool playable = !expired && kz3_in_game() && kz3_mouse_for_view() &&
             manual_probe_solo(ctx) && manual_player_ready();
         if (expired || (quick && !playable)) {
@@ -1149,7 +1145,8 @@ static void manual_probe_time(PPUContext& ctx, u8* base) {
                     (int)kz3_in_game(), (int)kz3_mouse_for_view(), (int)(kz3_player()!=0), (int)(kz3_soldier()!=0), (int)kz3_film_on(),
                     (unsigned long long)fs_archive_quiet_ms(), (int)(guest_mapped(top) && guest_mapped(bottom) && ld32(P(top)) == ld32(P(bottom))));
             }
-        } else if (playable && manual_archive_ready(queued,elapsed,archive_quiet)
+        } else if (playable && (!streaming || GetTickCount64()>=poll_stream_at) &&
+            manual_archive_ready(queued,elapsed,archive_quiet)
             && probe_manager_idle(manual_probe_game()+0x17C)
             && guest_mapped(top) && guest_mapped(bottom) && ld32(P(top)) == ld32(P(bottom))) {
             if (manual_probe_request.compare_exchange_strong(queued,0)) {
@@ -1200,10 +1197,32 @@ static void manual_probe_time(PPUContext& ctx, u8* base) {
                         rsx::show_manual_notice(rsx::LoadCancelled);
                     } else if (manual_probe_world.load()!=manual_probe_game() || !manual_probe_solo(ctx)) {
                         manual_leave_play(false);
+                    } else if (arriving && !checked_stream && saved!=context &&
+                               context=="SP_Mission_13|Section_City_Blocks" &&
+                               saved=="SP_Mission_13|Section_Courtyard_Battle" &&
+                               difficulty==probe_loaded[61] && (streaming || probe_courtyard_pair(manager))) {
+                        const auto result=streaming ? std::string("waiting") :
+                            script("gGame:LoadSection('Section_Courtyard_Battle',nil,nil); return 'waiting'");
+                        if (!streaming) kz_log("manual saves: requesting Courtyard Battle from node 5: %.100s",result.c_str());
+                        if (result=="waiting" && world==manual_probe_game() && manual_probe_solo(ctx,false)) {
+                            if (!streaming) {
+                                manual_probe_since=GetTickCount64();
+                                manual_cover_until=GetTickCount64()+40000;
+                            }
+                            poll_stream_at=GetTickCount64()+250;
+                            manual_probe_request=stream_wait_request;
+                        } else rsx::show_manual_notice(rsx::LoadCancelled);
                     } else if (requested==2 && (saved!=context || (probe_loaded[61] && probe_loaded[61]!=difficulty))) {
                         kz_log("manual saves: slot needs %.128s difficulty code %u",saved.c_str(),(unsigned)probe_loaded[61]);
                         // The slot dialog confirmed leaving gameplay, or the
                         // player explicitly requested a quick load.
+                        if (arriving && probe_manager_idle(manager)) {
+                            const u32 addr=ld32(P(manager+0x34));
+                            if (probe_disk_range(addr,probe_disk_capacity) && probe_disk_snapshot(P(addr),ld32(P(manager+0x38))))
+                                kz_log("manual saves: arrival level %u node %u active %u section count %u first %u",
+                                    unsigned(be(P(addr)+144,2)),unsigned(P(addr)[140]),unsigned(P(addr)[5]),
+                                    unsigned(P(addr)[7]),unsigned(P(addr)[8]));
+                        }
                         if (arriving || !probe_begin(index,ManualRoute::Returning)) {
                             rsx::show_manual_notice(rsx::LoadCancelled);
                         } else {
@@ -1214,7 +1233,24 @@ static void manual_probe_time(PPUContext& ctx, u8* base) {
                                 rsx::show_manual_notice(rsx::LoadCancelled);
                             }
                         }
-                    } else if (requested==2 && !probe_can_restore(manager)) {
+                    } else if ((streaming || checked_stream) &&
+                               (script("return gGame:IsActiveSection('Section_Courtyard_Battle') and 'yes' or 'no'")!="yes" ||
+                                world!=manual_probe_game() || !manual_probe_solo(ctx) || !probe_manager_idle(manager))) {
+                        kz_log("manual saves: streaming destination not confirmed");
+                        rsx::show_manual_notice(rsx::LoadCancelled);
+                    } else if (streaming && !probe_can_restore(manager) && probe_courtyard_pair(manager) &&
+                               probe_prepare_capture(manager)) {
+                        // A section can be active before its checkpoint is refreshed.
+                        // Verify the live snapshot, preserving the old checkpoint and all disk slots.
+                        kz_log("manual saves: validating streamed Courtyard Battle in memory");
+                        probe_index=stream_check_index;
+                        manual_probe_since=GetTickCount64();
+                        manual_cover_until=GetTickCount64()+25000;
+                        manual_probe_disk_pending=1;
+                        if (script("gGame:CreateSaveGame(); return 'queued'")=="queued")
+                            probe_finish_capture(ctx,world,true);
+                        else probe_fail_capture("stream validation script");
+                    } else if (requested==2 && !(checked_stream ? probe_stream_seed_intact(world) : probe_can_restore(manager))) {
                         kz_log("manual saves: active checkpoint incompatible with slot %d",index);
                         rsx::show_manual_notice(requested==1 ? rsx::SaveFailed : rsx::LoadCancelled);
                     } else {
@@ -1224,7 +1260,7 @@ static void manual_probe_time(PPUContext& ctx, u8* base) {
                             manual_cover_until=GetTickCount64()+15000;
                             kz_log("manual saves: covering slot %d restore",index);
                         }
-                        manual_probe_since=GetTickCount64(); manual_probe_disk_pending=requested;
+                        manual_probe_since=GetTickCount64(); manual_probe_disk_pending=checked_stream ? verified_stream_read : requested;
                         const auto result=script(requested==1 ? "gGame:CreateSaveGame(); return 'queued'" :
                             "gGame:LoadSaveGame(); return 'queued'");
                         if (result!="queued") {
@@ -1239,7 +1275,7 @@ static void manual_probe_time(PPUContext& ctx, u8* base) {
                     kz_log("manual saves: native save manager busy");
                     rsx::show_manual_notice(requested==1 ? rsx::SaveFailed : rsx::LoadCancelled);
                 }
-                if (requested==2 && !manual_probe_disk_pending.load() && probe_route.load()==ManualRoute::Idle)
+                if (requested==2 && !manual_probe_request.load() && !manual_probe_disk_pending.load() && probe_route.load()==ManualRoute::Idle)
                     manual_cover_until=0;
                 inside = false;
             }

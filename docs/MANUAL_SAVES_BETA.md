@@ -105,9 +105,12 @@ its own checkpoint.
 
 **Cross-mission loading is experimental.** Continue can lead to a different
 checkpoint, so the beta first starts the saved section through Mission Select.
-For snapshots spanning consecutive sections, the beta uses the saved
-section list to advance from the original node in Mission Select.
-Both the original and destination nodes must be unlocked. The beta checks the
+The saved start node must be unlocked. A streamed section may share that
+node. This test build requests Courtyard Battle from City Blocks through
+the mission's section loader and waits up to 30 seconds for activation.
+If the original checkpoint is still present, a temporary in-memory capture
+checks compatibility without writing a slot. Other streamed transitions
+are untested. The beta checks the
 section and difficulty again before handing the snapshot to the game. A
 mismatch or a change to the selected snapshot during the transition
 stops the manual restore. Each manual save and quicksave records
