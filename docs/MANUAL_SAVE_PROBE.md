@@ -52,7 +52,8 @@ it is visible. Separate story movies and ordinary Continue are unchanged.
 
 ## Test checklist
 
-1. From Campaign load a dated slot with a recorded difficulty.
+1. From Campaign load a slot with a recorded difficulty. Older slots marked
+   "Unknown" lack the difficulty required to launch a mission.
 2. From another mission load the same slot. Verify the position and objectives.
 3. Check that Restart Last Checkpoint and Continue still use normal checkpoints.
 4. Cancel an overwrite, restart and verify both slots. Delete only a spare.

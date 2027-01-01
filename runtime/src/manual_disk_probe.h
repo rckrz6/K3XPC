@@ -14,7 +14,7 @@ static constexpr const char* probe_difficulty_label(unsigned code) {
         case 2: return "Trooper";
         case 3: return "Veteran";
         case 4: return "Elite";
-        default: return "Difficulty unknown";
+        default: return "Unknown";
     }
 }
 static std::vector<u8> probe_loaded;
@@ -99,7 +99,7 @@ static bool probe_write(int index,const std::vector<u8>& data) {
 // First character encodes availability for the native menu. No save bytes
 // or unchecked strings are interpreted as menu markup or Lua.
 static std::string probe_row(int index) {
-    const std::string prefix="SLOT "+std::to_string(index)+"   ";
+    const std::string prefix=std::to_string(index)+". ";
     std::error_code ec;
     const bool exists=std::filesystem::exists(probe_path(index),ec);
     if (ec) return "!"+prefix+"UNAVAILABLE";
@@ -110,12 +110,11 @@ static std::string probe_row(int index) {
     section.erase(0,section.find('|')+1);
     if (section.compare(0,8,"Section_")==0) section.erase(0,8);
     for (char& c:section) if (c=='_') c=' ';
-    if (section.size()>22) section=section.substr(0,19)+"...";
-    time_t ts=(time_t)be(slot.data()+44,8);
-    struct tm local{};
-    char stamp[24]={};
-    if (!localtime_s(&local,&ts)) strftime(stamp,sizeof stamp,"%m/%d %H:%M",&local);
-    return "V"+prefix+section+"   "+probe_difficulty_label(slot[61])+"   "+stamp;
+    // Native dialog options have fixed-height rows. Keep the timestamp in
+    // the file, and reserve space here for the longest difficulty name.
+    if (section.empty()) section="Campaign";
+    if (section.size()>11) section=section.substr(0,8)+"...";
+    return "V"+prefix+section+" - "+probe_difficulty_label(slot[61]);
 }
 static bool probe_disk_range(u32 at, u32 n) {
     if (at < 0x10000 || !n || (u64)at + n > 0x40000000ull) return false;
