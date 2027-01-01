@@ -12,13 +12,22 @@ static u32 probe_address;
 static std::filesystem::path probe_path(int index) {
     return fs_user_root() / "manual_saves" / ("campaign-" + std::to_string(index) + ".kzs");
 }
-static bool probe_context_ok(const std::string& s) {
+static constexpr bool probe_context_ok(std::string_view s) {
     const auto split = s.find('|');
-    return s.size() < 128 && split != std::string::npos && split > 0 && split < 12 &&
-        s.find_first_not_of("0123456789") == split && split+1 < s.size() &&
-        s.substr(split+1) != "nil" && s.substr(split+1) != "false" &&
-        s.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_- .",split+1)==std::string::npos;
+    if (s.size() >= 128 || split == std::string_view::npos) return false;
+    // GetCurrentLevelID returns a campaign name on the Windows build.
+    auto id = s.substr(0, split);
+    if (id.substr(0, 11) == "SP_Mission_") id.remove_prefix(11);
+    const auto section = s.substr(split+1);
+    return !id.empty() && id.size() < 12 && id.find_first_not_of("0123456789") == std::string_view::npos &&
+        !section.empty() && section != "nil" && section != "false" &&
+        section.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_- .")==std::string_view::npos;
 }
+static_assert(probe_context_ok("SP_Mission_13|Section_City_Blocks"));
+static_assert(probe_context_ok("13|Section_City_Blocks"));
+static_assert(!probe_context_ok("SP_Mission_|Section_City_Blocks"));
+static_assert(!probe_context_ok("SP_Mission_13|nil"));
+static_assert(!probe_context_ok("SP_Mission_13|Section|Extra"));
 static bool probe_disk_hash(const u8* data, size_t n, u8* hash) {
     BCRYPT_ALG_HANDLE alg = nullptr; BCRYPT_HASH_HANDLE h = nullptr;
     if (BCryptOpenAlgorithmProvider(&alg, BCRYPT_SHA256_ALGORITHM, nullptr, 0) != 0) return false;

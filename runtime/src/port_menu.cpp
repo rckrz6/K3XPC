@@ -31,6 +31,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <string_view>
 
 // ---- inflate (RFC 1950, 1951)
 namespace {
@@ -779,6 +780,7 @@ static void manual_probe_time(PPUContext& ctx, u8* base) {
                     kz_log("manual saves: current level and section %.160s",context.c_str());
                     if (!probe_context_ok(context)) {
                         kz_log("manual saves: unavailable section identifier");
+                        dialog_pick(L"Manual saves",L"Cannot identify the current campaign section. No changes were made.",{L"Return to game"},L"OK",L"Cancel");
                     } else if (requested==1 && !probe_prepare_capture(manager)) {
                         kz_log("manual saves: no valid checkpoint to preserve");
                     } else if (requested==2 && (!probe_disk_read(index,probe_loaded,saved) || saved!=context)) {
