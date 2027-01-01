@@ -14,6 +14,11 @@ jobs:
     env:
       LLVM_VERSION: '19.1.5'
       VULKAN_VERSION: '1.4.363.0'
+      # Only the experimental runtime: use 'use' for a final PGO/ThinLTO build.
+      PROBE_PGO: 'off'
+      SCCACHE_GHA_ENABLED: 'on'
+      SCCACHE_GHA_VERSION: 'k3xpc-win-llvm19-probe-v1'
+      SCCACHE_IGNORE_SERVER_IO_ERROR: '1'
     steps:
       - uses: actions/checkout@v4
         with:
@@ -103,7 +108,14 @@ jobs:
             C:/VulkanSDK/1.4.363.0/Include
             C:/VulkanSDK/1.4.363.0/Lib/vulkan-1.lib
           key: windows-2022-vulkan-1.4.363.0-build-sdk-v1
+      - name: Set up shared compiler object cache
+        id: compiler-cache
+        if: env.PROBE_PGO == 'off'
+        uses: mozilla-actions/sccache-action@v0.0.11
+        continue-on-error: true
       - name: Configure and compile package runtime and mapping tests
+        env:
+          CACHE_SETUP_OUTCOME: ${{ steps.compiler-cache.outcome }}
         shell: pwsh
         run: |
           $vswhere = Join-Path ([Environment]::GetEnvironmentVariable('ProgramFiles(x86)')) 'Microsoft Visual Studio/Installer/vswhere.exe'
@@ -112,12 +124,25 @@ jobs:
           & "$vs/Common7/Tools/Launch-VsDevShell.ps1" -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
           $clang = "$env:KZ_LLVM_ROOT/bin/clang-cl.exe"
           & $clang --version
-          cmake -S . -B build/ci -G Ninja -DCMAKE_BUILD_TYPE=Release "-DCMAKE_CXX_COMPILER=$clang" -DK2XPC_PACKAGE=ON "-DVULKAN_SDK=$env:VULKAN_SDK" -DKZ_PGO_RT=use -DKZ_PGO_GAME=use
+          $pgo = if ($env:PROBE_PGO -eq 'use') { 'use' } else { '' }
+          $cacheArgs = @()
+          if ($env:PROBE_PGO -eq 'off' -and $env:CACHE_SETUP_OUTCOME -eq 'success' -and (Get-Command sccache -ErrorAction SilentlyContinue)) {
+            & sccache --show-stats
+            if ($LASTEXITCODE -eq 0) {
+              $cacheArgs = @('-DCMAKE_CXX_COMPILER_LAUNCHER=sccache', '-DCMAKE_MSVC_DEBUG_INFORMATION_FORMAT=Embedded')
+            } else { Write-Warning 'Compiler cache unavailable; using clang-cl directly.' }
+          }
+          cmake -S . -B build/ci -G Ninja -DCMAKE_BUILD_TYPE=Release "-DCMAKE_CXX_COMPILER=$clang" -DK2XPC_PACKAGE=ON "-DVULKAN_SDK=$env:VULKAN_SDK" "-DKZ_PGO_RT=$pgo" -DKZ_PGO_GAME=use @cacheArgs
           if ($LASTEXITCODE) { throw 'CMake configure failed' }
           cmake --build build/ci --target kz2 sdl_pad_tests --parallel 4
           if ($LASTEXITCODE) { throw 'Build failed' }
           & ./build/ci/sdl_pad_tests.exe
           if ($LASTEXITCODE) { throw 'SDL3 mapping tests failed' }
+      - name: Show compiler cache statistics
+        if: always() && steps.compiler-cache.outcome == 'success'
+        shell: pwsh
+        continue-on-error: true
+        run: sccache --show-stats
       - name: Verify copied SDL runtime
         shell: pwsh
         run: |
