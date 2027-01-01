@@ -448,28 +448,43 @@ bool kz3_split(), kz3_cut_scene(), kz3_death_camera(), kz3_mouse_for_view(), kz3
 u32 kz3_player(), kz3_soldier();
 u64 fs_archive_quiet_ms();
 static u32 manual_probe_game() { return ld32(P(0x141C030)); }
-static bool manual_probe_solo(PPUContext& ctx) {
-    if (!manual_probe_installed || in_match || film_state != FILM_NONE || kz3_film_on() || kz3_cut_scene() || kz3_death_camera()) return false;
+static bool manual_probe_solo(PPUContext& ctx, bool gameplay = true, bool report = false) {
+    auto deny = [&](const char* reason) {
+        if (report) kz_log("manual save probe: unavailable (%s)", reason);
+        return false;
+    };
+    if (!manual_probe_installed) return deny("hook unavailable");
+    if (in_match) return deny("multiplayer");
+    // The pause menu need not be in a live gameplay state, but dispatch must be.
+    if (gameplay && (film_state != FILM_NONE || kz3_film_on() || kz3_cut_scene() || kz3_death_camera()))
+        return deny("film, cutscene or death camera");
     const u32 world = manual_probe_game(), profile = ld32(P(0x15FCF80 + 0x778));
-    if (!world || !profile || !guest_mapped(profile + 0x104) || !guest_mapped(world + 0x124)) return false;
+    if (!world || !profile || !guest_mapped(profile + 0x104) || !guest_mapped(world + 0x124)) return deny("game or profile not ready");
     // The game's own IsCampaign binding returns mode == 1; its separate IsCoopGame
     // binding asks the current game-mode object (not just the split-screen flag).
-    if (ld32(P(profile + 0x104)) != 1 || kz3_split()) return false;
+    const u32 campaign = ld32(P(profile + 0x104));
+    if (campaign != 1) {
+        if (report) kz_log("manual save probe: campaign mode = %u (expected 1)", campaign);
+        return false;
+    }
+    if (kz3_split()) return deny("split-screen");
     const u32 mode = ld32(P(world + 0x124));
-    if (!mode || !guest_mapped(mode)) return false;
+    if (!mode || !guest_mapped(mode)) return deny("game mode not ready");
     const u32 table = ld32(P(mode));
-    if (!table || !guest_mapped(table + 0x14)) return false;
+    if (!table || !guest_mapped(table + 0x14)) return deny("game mode table unavailable");
     const u32 op = ld32(P(table + 0x14));
-    if (!op || !guest_mapped(op + 4)) return false;
+    if (!op || !guest_mapped(op + 4)) return deny("coop descriptor unavailable");
     const u32 code = ld32(P(op));
-    if (code < kz_text_begin || code >= kz_text_end || (code & 3) || !kz_func_table[(code - kz_text_begin) / 4]) return false;
+    if (code < kz_text_begin || code >= kz_text_end || (code & 3) || !kz_func_table[(code - kz_text_begin) / 4]) return deny("coop predicate unavailable");
     PPUContext c = ctx;
     GuestFrame frame(c, 0x200);
-    return guest_fn(c, op, mode) == 0;
+    if ((u32)guest_fn(c, op, mode) != 0) return deny("co-op");
+    if (report) kz_log("manual save probe: solo campaign menu allowed");
+    return true;
 }
 #else
 static u32 manual_probe_game() { return 0; }
-static bool manual_probe_solo(PPUContext&) { return false; }
+static bool manual_probe_solo(PPUContext&, bool = true, bool = false) { return false; }
 #endif
 static bool k3_campaign_pause(std::string& s) { // The game quits when its fade is over (FadeDone). Closing the menu before that, with circle or START, left the game going with its sound faded: not while it fades
     const std::string quit = "<listitem class=\"campoptions\" label=\"@key{menu_quit}\" value=\"OnQuitClose\" onaccept=\"script(optionsscript,OpenDialog)\" />" + nl;
@@ -477,9 +492,11 @@ static bool k3_campaign_pause(std::string& s) { // The game quits when its fade 
         && replace_once(s, "oncancel=\"quit()\"", "oncancel=\"script(optionsscript, BackToGame)\"") && replace_once(s, "function BackToGame()" + nl, "function BackToGame()" + nl + "if (gCheckForFadeComplete) then" + nl + "return" + nl + "end" + nl))) return false;
     if (!manual_probe_enabled()) return true;
     const std::string on = "\t\tfunction OnPageOn()" + nl;
-    return replace_once(s, quit, "<listitem class=\"campoptions\" id=\"ltm_port_manual_probe\" label=\"MANUAL SAVES (TEST)\" visible=\"false\" onaccept=\"script(optionsscript, PortManualProbe)\"/>" + nl + quit)
+    const bool added = replace_once(s, quit, "<listitem class=\"campoptions\" id=\"ltm_port_manual_probe\" label=\"MANUAL SAVES (TEST)\" visible=\"false\" onaccept=\"script(optionsscript, PortManualProbe)\"/>" + nl + quit)
         && replace_once(s, on, "function PortManualProbe()" + nl + "if ceTrace(\"PORTjchoose\") == \"1\" then BackToGame() end" + nl + "end" + nl + on
             + "gRoot:GetTag(\"ltm_port_manual_probe\"):SetVisible(ceTrace(\"PORTjvisible\") == \"1\")" + nl);
+    kz_log("manual save probe: campaign pause page %s", added ? "patched" : "not patched");
+    return added;
 }
 static bool k3_match_pause(std::string& s) { // PC SETTINGS above QUIT, as the game's own settings stand there
     const std::string quit = "<listitem class=\"wide\" label=\"@key{menu_quit}\" onaccept=\"script(dialogquitscript,Quit)\"/>" + nl;
@@ -632,13 +649,13 @@ static void trace_call(PPUContext& ctx, u8* base) { // "PORTK5": row 5 of the co
     u32 s = (u32)ctx.r[3]; const char* t = s ? (const char*)P(s) : ""; if (strncmp(t, "PORT", 4)) { ctx.r[3] = 0; return; } std::string text;
     switch (t[4]) {
     case 'j': { // Experimental test only; no normal checkpoint menu or save path is redirected.
-        if (!manual_probe_solo(ctx)) break;
-        if (!strcmp(t + 5, "visible")) { text = "1"; break; }
+        if (!strcmp(t + 5, "visible")) { text = manual_probe_solo(ctx, false, true) ? "1" : "0"; break; }
+        if (!manual_probe_solo(ctx, false, true)) break;
         if (strcmp(t + 5, "choose") || manual_probe_request.load()) break;
         const int choice = dialog_pick(L"Manual saves - engine test",
             L"Test profile only. Its native checkpoint may change.",
             {L"Request native save", L"Request native restore"}, L"Run test", L"Cancel");
-        if (choice >= 0 && choice <= 1 && manual_probe_solo(ctx)) {
+        if (choice >= 0 && choice <= 1 && manual_probe_solo(ctx, false, true)) {
             manual_probe_world = manual_probe_game(); manual_probe_since = GetTickCount64();
             manual_probe_request = choice + 1; text = "1";
             kz_log("manual save probe: %s queued; waits for active gameplay", choice ? "restore" : "save");
