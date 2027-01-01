@@ -959,6 +959,9 @@ static void manual_probe_time(PPUContext& ctx, u8* base) {
                                 dialog_pick(L"Manual saves (Alpha)",L"Quit to the main menu and choose Load Manual Save.",{target},L"OK",L"Cancel");
                             }
                         }
+                    } else if (requested==2 && !probe_can_restore(manager)) {
+                        kz_log("manual saves: active checkpoint incompatible with slot %d",index);
+                        dialog_pick(L"Manual saves (Alpha)",L"Checkpoint unavailable or incompatible with this slot. Load cancelled.",{L"Return to game"},L"OK",L"Cancel");
                     } else {
                         probe_difficulty_code=difficulty;
                         probe_context=context; probe_index=index;

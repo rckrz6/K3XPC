@@ -53,11 +53,20 @@ static bool probe_disk_small_file(const std::filesystem::path& p, std::vector<u8
     std::error_code ec; auto n = std::filesystem::file_size(p, ec);
     return !ec && n > 0 && n <= max && read_file(p, d) && d.size() == n;
 }
+// BCUS98234 1.14. The second word varies across campaign sections.
+// Validate the embedded settings block before trusting any launch fields.
 static bool probe_disk_snapshot(const u8* d, size_t n) {
-    if (n < 64 || n > probe_disk_capacity || be(d,4)!=0xBC) return false;
-    // Observed checkpoint headers vary between Factory and City Blocks.
-    const auto tag=be(d+4,4);
-    return tag==0x00010101 || tag==0x00040401;
+    if (!d || n < 64+4+136 || n > probe_disk_capacity || be(d,4)!=0xBC) return false;
+    const auto* launch=d+64;
+    const auto level=be(launch+80,2);
+    return be(launch,4)==136 && be(launch+4,2)==0xbc && launch[6]==0xff &&
+        launch[76]<128 && level>0 && level<0x8000;
+}
+// Compare only after routing to the destination. The previous mission's
+// checkpoint need not match a slot selected for cross-mission travel.
+static bool probe_matches_checkpoint(const u8* data,size_t n,const u8* checkpoint,size_t size) {
+    return probe_disk_snapshot(checkpoint,size) && probe_disk_snapshot(data,n) &&
+        !memcmp(data,checkpoint,8);
 }
 static bool probe_disk_read(int index, std::vector<u8>& slot, std::string& context) {
     if (index < 1 || index > 5 || !probe_disk_small_file(probe_path(index),slot,224+probe_disk_capacity)
@@ -156,11 +165,8 @@ static ManualRoute probe_stage_now() {
     return probe_route.load();
 }
 static bool probe_launch_ok(const std::vector<u8>& d) {
-    // BCUS98234 1.14. Match only the observed 136-byte game settings block.
-    if (d.size()<probe_disk_header+204 || !d[61] || d[61]>4) return false;
-    const auto* launch=d.data()+probe_disk_header+64;
-    return be(launch,4)==136 && be(launch+4,2)==0xbc && launch[6]==0xff &&
-        launch[76]<128 && be(launch+80,2)>0 && be(launch+80,2)<0x8000;
+    return d.size()>probe_disk_header && d[61] && d[61]<=4 &&
+        probe_disk_snapshot(d.data()+probe_disk_header,d.size()-probe_disk_header);
 }
 static bool probe_begin(int index, ManualRoute stage) {
     std::string context;
@@ -242,6 +248,11 @@ static std::string probe_menu(PPUContext& ctx,const char* op) {
     manual_probe_request=action;
     return "1";
 }
+static bool probe_can_restore(u32 manager) {
+    const u32 at=ld32(P(manager+0x34)), n=ld32(P(manager+0x38));
+    return probe_loaded.size()>probe_disk_header && probe_disk_range(at,probe_disk_capacity) &&
+        probe_matches_checkpoint(probe_loaded.data()+probe_disk_header,probe_loaded.size()-probe_disk_header,P(at),n);
+}
 static bool probe_prepare_capture(u32 manager) {
     probe_address=ld32(P(manager+0x34));
     const u32 n=ld32(P(manager+0x38));
@@ -299,7 +310,7 @@ static void probe_disk_tick(PPUFunc* orig, PPUContext& ctx, u8* base) {
         const bool changed=n!=old_n || memcmp(previous.data(),P(at),old_n)!=0;
         if(!changed) return;
         std::vector<u8> data;
-        if (probe_disk_snapshot(P(at),n) && !memcmp(previous.data(),P(at),8)) data.assign(P(at),P(at)+n);
+        if (probe_matches_checkpoint(P(at),n,previous.data(),old_n)) data.assign(P(at),P(at)+n);
         memcpy(P(at),previous.data(),old_n); st32(P(manager+0x38),old_n);
         const int index=probe_index.load();
         const bool ok=!data.empty() && probe_write(index,data);
@@ -313,7 +324,7 @@ static void probe_disk_tick(PPUFunc* orig, PPUContext& ctx, u8* base) {
     const u32 at = ld32(P(manager + 0x34)), old_n = ld32(P(manager + 0x38));
     const auto& slot=probe_loaded;
     if (slot.size() < probe_disk_header+64 || !probe_disk_range(at, probe_disk_capacity) ||
-        !probe_disk_snapshot(P(at), old_n) || memcmp(P(at),slot.data()+probe_disk_header,8)) {
+        !probe_matches_checkpoint(slot.data()+probe_disk_header,slot.size()-probe_disk_header,P(at),old_n)) {
         manual_probe_disk_pending = false;
         kz_log("manual save probe: disk restore rejected at native read (integrity/checkpoint/buffer mismatch); stock restore proceeds");
         orig(ctx, base); return;
