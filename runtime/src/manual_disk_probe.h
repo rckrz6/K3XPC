@@ -178,7 +178,8 @@ static bool probe_begin(int index, ManualRoute stage) {
 static std::string probe_menu(PPUContext& ctx,const char* op) {
     if (!manual_probe_installed) return "0";
     const auto stage=probe_stage_now();
-    if (!strcmp(op,"picker") || !strcmp(op,"ready") || !strcmp(op,"closed")) {
+    if (!strcmp(op,"opening") || !strcmp(op,"missing") || !strcmp(op,"titled") ||
+        !strcmp(op,"ready") || !strcmp(op,"closed")) {
         kz_log("manual saves: slot picker %s",op);
         return "1";
     }
@@ -234,7 +235,19 @@ static std::string probe_menu(PPUContext& ctx,const char* op) {
     if (!cmd.empty() && cmd.back()>='1' && cmd.back()<='5') {
         const int index=cmd.back()-'0';
         const auto verb=cmd.substr(0,cmd.size()-1);
-        if (verb=="row") return probe_row(index);
+        // The menu script only needs a display label and a one-character
+        // availability flag. Read each slot once and recheck on selection.
+        static thread_local char display_state[5]{};
+        if (verb=="row") {
+            const auto row=probe_row(index);
+            display_state[index-1]=row[0];
+            kz_log("manual saves: preparing row %d state %c",index,row[0]);
+            return row.substr(1);
+        }
+        if (verb=="display") {
+            kz_log("manual saves: labelled row %d",index);
+            return std::string(1,display_state[index-1]);
+        }
         if (verb=="state") {
             const auto row=probe_row(index);
             kz_log("manual saves: selected slot %d state %c",index,row[0]);

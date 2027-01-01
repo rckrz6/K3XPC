@@ -537,19 +537,28 @@ static std::string manual_slot_script(bool campaign) {
     return "global msOwner = \""+owner+"\""+nl+R"lua(global msAction = ""
 global msIndex = ""
 function PortSlots(action)
-    ceTrace("PORTjpicker")
+    ceTrace("PORTjopening")
     msAction = action
     msIndex = ""
     local title = "LOAD MANUAL SAVE"
     if action == "save" then title = "SAVE GAME" end
     if action == "delete" then title = "DELETE MANUAL SAVE" end
-    gRoot:GetTag("dlg_slots"):SetAttribute("label",title.." (ALPHA)")
+    local dialog = gRoot:GetTag("dlg_slots")
+    if not dialog then
+        ceTrace("PORTjmissing")
+        return
+    end
+    dialog:SetAttribute("label",title.." (ALPHA)")
+    ceTrace("PORTjtitled")
     for i=1,5 do
         local row = gRoot:GetTag("ms"..i)
-        local info = ceTrace("PORTjrow"..i)
-        local state = string.sub(info,1,1)
-        row:SetAttribute("label",string.sub(info,2))
-        row:SetEnabled(state == "V" or (action == "save" and (state == "E" or state == "X")))
+        if row then
+            row:SetAttribute("label",ceTrace("PORTjrow"..i))
+            local state = ceTrace("PORTjdisplay"..i)
+            row:SetEnabled(state == "V" or (action == "save" and (state == "E" or state == "X")))
+        else
+            ceTrace("PORTjmissing"..i)
+        end
     end
     ceTrace("PORTjready")
     gMenu:DoAction("dialog(dlg_slots, "..msOwner..", PortSlotClose)")
