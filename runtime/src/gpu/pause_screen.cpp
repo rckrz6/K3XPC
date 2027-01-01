@@ -17,7 +17,7 @@
 #include <cstring>
 #include <string>
 #include <vector>
-#if KZ_GAME == 3 && defined(_WIN32)
+#if KZ_GAME == 3 && (defined(_WIN32) || defined(K2XPC_LINUX))
 bool manual_restore_cover();
 void kz_log(const char* fmt, ...);
 #endif
@@ -81,7 +81,9 @@ static std::vector<u8> compose(u32& w, u32& h, int mode, int state = 1, float do
     auto text = [&](const std::wstring& t, int y, int px, bool bold, u32 rgb) { const Face f = bold ? Face::bold : Face::regular; c.text(f, (float)px, (W - text_measure(f, (float)px, t).w) / 2, (float)y, t, rgb); };
     auto say = [](const char* t) { return text_wide(tr(t)); }; const std::wstring back = resume_button(mode); const u32 BAND = 0x0E0E0E, BAR = 0x464642, RED = 0xAA1814, GREY = 0xAAAAA5;
     c.box(0, (float)(mid - 9 * u), W, (float)(mid + 9 * u), BAND); c.box(0, (float)(mid - 9 * u), W, (float)(mid - 9 * u + u / 3 + 1), RED);
-    if (state == 2) { // the game is not ready to skip: a bar fills until it is
+    if (state == 3) {
+        text(L"RESTORING MANUAL SAVE", mid - 2 * u, 4 * u, true, 0xE1E1DC);
+    } else if (state == 2) { // the game is not ready to skip: a bar fills until it is
         text(say("LOADING"), mid - 7 * u, 4 * u, true, 0xE1E1DC); c.box(x0, y0, x1, y1, 0x222220); c.box(x0, y0, x0 + (x1 - x0) * std::min(std::max(done, 0.f), 1.f), y1, RED); text(say("SKIP"), mid, 2 * u + u / 2, true, 0x969692); text(back + say("BACK TO THE FILM"), mid + 5 * u, 2 * u - u / 4, false, GREY);
     } else {
         text(say("PAUSED"), mid - 7 * u, 4 * u, true, 0xE1E1DC); c.box(x0, y0, x1, y1, BAR); c.box(x0, y0, x0 + u / 2, y1, RED); text(say("SKIP"), mid, 2 * u + u / 2, true, 0xFFFFFF);
@@ -95,7 +97,7 @@ static std::vector<u8> compose(u32& w, u32& h, int mode, int state = 1, float do
 // as the idle tick must not end the passes of a running game. The picture is made again as the bar moves (every half second).
 static Image* loading = nullptr; static int loading_step = -1;
 void flip_hidden() { // queue thread, backend_flip
-#if KZ_GAME == 3 && defined(_WIN32)
+#if KZ_GAME == 3 && (defined(_WIN32) || defined(K2XPC_LINUX))
     bool manual=false;
     // A normal loading frame must not replace the manual cover mid-restore.
     manual=wanted!=1 && manual_restore_cover();

@@ -36,7 +36,7 @@ const ActInfo kbm_actions[A_COUNT] = {
     { "direction", "SHOW DIRECTION", 0x2D }, { "objectives", "SHOW OBJECTIVES", 0x0F }, { "pause", "PAUSE", 0x01 },
     { "v_fire", "VEHICLE FIRE", KEY_MOUSE1, IN_VEHICLE }, { "v_fire2", "VEHICLE SECONDARY FIRE", KEY_MOUSE2, IN_VEHICLE }, { "v_zoom", "VEHICLE ZOOM", KEY_MOUSE3, IN_VEHICLE }, { "v_brake", "HANDBRAKE / EXO JUMP", 0x39, IN_VEHICLE }, { "v_boost", "EXO SPRINT", 0x2A, IN_VEHICLE },
     { "v_view", "VEHICLE CAMERA", 0x2F, IN_VEHICLE }, { "v_turretl", "TURRET LEFT", 0x10, IN_VEHICLE }, { "v_turretr", "TURRET RIGHT", 0x12, IN_VEHICLE }, { "v_exit", "LEAVE VEHICLE", 0x21, IN_VEHICLE }
-#if KZ_GAME == 3 && defined(_WIN32)
+#if KZ_GAME == 3 && (defined(_WIN32) || defined(K2XPC_LINUX))
     , { "quick_save", "QUICK SAVE", 0x3F }, { "quick_load", "QUICK LOAD", 0x42 },
 #endif
 };
@@ -85,7 +85,7 @@ static void key_event(int k, bool down) {
     if (down) {
         if (!held[k].exchange(true) || k >= KEY_WHEEL_UP) {
             if (k == bound[A_FIRE]) { shot_x = moved_x.load(); shot_y = moved_y.load(); }
-#if KZ_GAME == 3 && defined(_WIN32)
+#if KZ_GAME == 3 && (defined(_WIN32) || defined(K2XPC_LINUX))
             if (manual_probe_installed && manual_gameplay_allowed.load()) {
                 extern bool kz3_mouse_for_view();
                 const int op = k == bound[A_QUICK_SAVE] ? 1 : k == bound[A_QUICK_LOAD] ? 2 : 0;
@@ -154,7 +154,7 @@ static void controls_load() {
         if (k == "sensitivity") slide_set(SLIDE_MOUSE, (float)atof(v.c_str())); else if (k == "vehicle_sensitivity") slide_set(SLIDE_VEHICLE, (float)atof(v.c_str())); else if (k == "vehicle_vertical") slide_set(SLIDE_VEHICLE_UP, (float)atof(v.c_str())); else if (k == "invert") invert_y = v == "1"; else if (k == "invert_x") invert_x = v == "1"; else if (k == "aim_scaled_sensitivity") slide_set(SLIDE_AIM, (float)atof(v.c_str())); else if (k == "aim_sensitivity" || k == "aim_scaled") {} /* up to 1.2.1 aiming did not go with the zoom, or only when asked to: a number chosen then means something else now */ else if (k == "aim_assist") aim_assist = v == "1"; else if (k == "aim_toggle") toggle_aim = v == "1"; else if (k == "sprint_toggle") toggle_sprint = v == "1"; else if (k == "crouch_toggle") toggle_crouch = v == "1";
         else { int a = 0; while (a < A_COUNT && k != kbm_actions[a].id) a++; int key = key_from(v); if (a < A_COUNT && key >= 0) bound[a] = key; else kz_log("controls: \"%s %s\" is ignored", k.c_str(), v.c_str()); } }
     if (!bound[A_PAUSE]) bound[A_PAUSE] = kbm_actions[A_PAUSE].key;
-#if KZ_GAME == 3 && defined(_WIN32)
+#if KZ_GAME == 3 && (defined(_WIN32) || defined(K2XPC_LINUX))
     // Existing custom controls take priority over newly introduced defaults.
     for (int a=A_QUICK_SAVE; a<A_COUNT; ++a)
         for (int b=0; b<a; ++b)
@@ -172,7 +172,7 @@ static void key_chosen(int k) { // Esc keeps what it was, Delete leaves the acti
     const int a = waiting.exchange(-1) - ROW_ACTIONS; rows_changed = true; if (a < 0 || (k == 0x01 && a != A_PAUSE) || k == 0x43 || k == 0x57 || k == 0x15B || k == 0x15C) return; // F9, F11 and the Windows keys are taken
     if (k == 0x153 && a != A_PAUSE) k = 0;
     if (k) for (int b = 0; b < A_COUNT; b++)
-#if KZ_GAME == 3 && defined(_WIN32)
+#if KZ_GAME == 3 && (defined(_WIN32) || defined(K2XPC_LINUX))
         if (b != a && bound[b] == k && (a >= A_QUICK_SAVE || b >= A_QUICK_SAVE || kbm_actions[b].where == kbm_actions[a].where))
 #else
         if (b != a && bound[b] == k && kbm_actions[b].where == kbm_actions[a].where)

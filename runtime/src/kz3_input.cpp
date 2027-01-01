@@ -17,7 +17,7 @@
 #include <mutex>
 #include <set>
 #include <vector>
-#if KZ_GAME == 3 && defined(_WIN32)
+#if KZ_GAME == 3 && (defined(_WIN32) || defined(K2XPC_LINUX))
 bool manual_restore_cover();
 void manual_soldier_tick(PPUContext&);
 #endif
@@ -138,7 +138,7 @@ HOOK(004DC190) { // one update per logic tick: (joystick)
     const u32 at = (u32)ctx.r[3]; if (static const bool old = getenv("KZ_TRIGGER_OLD") != nullptr; !old) lower_trigger_thresholds(at); orig_004DC190(ctx, base);
     if (static const bool tell = getenv("KZ_TRIGGER_LOG") != nullptr; tell) if (const u32 set = ld32(P(at + 0x19C)); mem_ok(set)) { static u32 was = ~0u; const u32 now = (at & 0xFFF0) << 12 | (ld32(P(at + 4 + 4 * PB_L2)) & 1) | (ld32(P(at + 4 + 4 * PB_R2)) & 1) << 1; if (now != was) { was = now; std::string all; for (u32 i = 0; i < 16; i++) all += std::to_string(*P(set + 0x28 + i)) + " "; kz_log("triggers: joystick %08X left %d right %d, wanted %s", at, now & 1, now >> 1 & 1, all.c_str()); } }
     Joy* j = joy(at); if (!j) { j = &joys[0]; for (auto& k : joys) if (k.used < j->used) j = &k; *j = {}; j->at = at; for (int k = 0; k < KEY_COUNT; k++) j->seen[k] = presses[k]; j->mx = moved_x; j->my = moved_y; { const Turned t = gyro_until(gcm_time_ns()); j->gyro_x = t.x; j->gyro_y = t.y; } j->round = circled; j->side = sided; }
-#if KZ_GAME == 3 && defined(_WIN32)
+#if KZ_GAME == 3 && (defined(_WIN32) || defined(K2XPC_LINUX))
     ticked = true;
     const bool hears = game_listens(), accepts = hears && has_keys(at);
     // The keyboard path bypasses cellPadGetData. Drain presses and mouse deltas
@@ -155,7 +155,7 @@ HOOK(004DC190) { // one update per logic tick: (joystick)
     { const s64 c = circled, l = sided; j->spin = on ? (c - j->round) / 1000. + (l - j->side) * .0004 * mouse_speed : 0; j->round = c; j->side = l; } // radians
     const bool enter = on && (held[0x1C] || held[0x11C] || presses[0x1C] != j->seen[0x1C] || presses[0x11C] != j->seen[0x11C]); if (on && !j->was_on && enter) j->fn[F_SKIP] = 4; // Enter skips; the one that chose something in a menu does not
     bool down[A_COUNT]{}; for (int a = 0; a < A_COUNT; a++) { const int k = bound[a]; if (!k) continue; bool d = held[k]; const u32 n = presses[k]; if (k >= KEY_WHEEL_UP) d = n != j->seen[k] && !(j->st[a] & 1); else d |= n != j->seen[k];
-#if KZ_GAME == 3 && defined(_WIN32)
+#if KZ_GAME == 3 && (defined(_WIN32) || defined(K2XPC_LINUX))
         down[a] = d && (a == A_PAUSE ? accepts : on);
 #else
         down[a] = d && on;
@@ -370,7 +370,7 @@ HOOK(0069A078) { // the soldier's turning: (controller, seconds). +20 the soldie
     const u32 own = mem_ok(data) ? ld32(P(data + 0xAC)) : 0;
     if (user) { camera_angles(ctx, base, who); aiming_now = aims(ctx, base, who); stick_zooms = pad_custom() && user == pad_user(); stick_zoom = stick_zooms ? zoom_factor(ctx, base, who, own, user) : 1; curves(ctx, base, who, data); { Within w(1, 0, 0, dt, false); orig_0069A078(ctx, base); } stick_zooms = false; return; } // the second player of a split screen game
     player_body = who; soldier_self = self; me_x = ldf(who + 0xD0); me_y = ldf(who + 0xD4); me_z = ldf(who + 0xD8); me_dir = atan2f(ldf(who + 0xB0), ldf(who + 0xB4)) * 57.29578f;
-#if KZ_GAME == 3 && defined(_WIN32)
+#if KZ_GAME == 3 && (defined(_WIN32) || defined(K2XPC_LINUX))
     if (manual_probe_installed) manual_soldier_tick(ctx);
 #endif
     camera_angles(ctx, base, who); if (!kz3_split()) soldier_tick = now_ms(); const bool aiming = aiming_now = aims(ctx, base, who); stick_zoom = zoom_factor(ctx, base, who, own); stick_zooms = !mouse && pad_custom() && user == pad_user(); curves(ctx, base, who, data); aim_now = (aiming ? aim_speed / 100 : 1.f) * stick_zoom;

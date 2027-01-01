@@ -1,8 +1,8 @@
 #pragma once
 
-#ifdef _WIN32
+#if KZ_GAME == 3 && (defined(_WIN32) || defined(K2XPC_LINUX))
 
-// Windows manual saves. V2 stores the live level and section, separate
+// Manual saves. V2 stores the live level and section, separate
 // from the engine's per-session scratch file and the old PowerShell capture.
 static constexpr u32 probe_disk_capacity = 0x80000, probe_disk_header = 192;
 static PPUFunc *probe_disk_world_tick_a, *probe_disk_world_tick_b;
@@ -44,6 +44,7 @@ static_assert(!probe_context_ok("SP_Mission_|Section_City_Blocks"));
 static_assert(!probe_context_ok("SP_Mission_13|nil"));
 static_assert(!probe_context_ok("SP_Mission_13|Section|Extra"));
 static bool probe_disk_hash(const u8* data, size_t n, u8* hash) {
+#ifdef _WIN32
     BCRYPT_ALG_HANDLE alg = nullptr; BCRYPT_HASH_HANDLE h = nullptr;
     if (BCryptOpenAlgorithmProvider(&alg, BCRYPT_SHA256_ALGORITHM, nullptr, 0) != 0) return false;
     bool ok = BCryptCreateHash(alg, &h, nullptr, 0, nullptr, 0, 0) == 0;
@@ -52,6 +53,12 @@ static bool probe_disk_hash(const u8* data, size_t n, u8* hash) {
     if (h) BCryptDestroyHash(h);
     BCryptCloseAlgorithmProvider(alg, 0);
     return ok;
+#else
+    // Linux winlite supplies one-shot SHA-256 via the existing Mbed TLS build.
+    return n <= probe_disk_capacity + 224 &&
+        BCryptHash(BCRYPT_SHA256_ALG_HANDLE, nullptr, 0, const_cast<u8*>(data),
+                   static_cast<ULONG>(n), hash, 32) == 0;
+#endif
 }
 static bool probe_disk_small_file(const std::filesystem::path& p, std::vector<u8>& d, size_t max) {
     std::error_code ec; auto n = std::filesystem::file_size(p, ec);
@@ -126,8 +133,13 @@ static bool probe_disk_range(u32 at, u32 n) {
     for (u64 a = at; a < (u64)at + n;) {
         MEMORY_BASIC_INFORMATION m;
         if (!VirtualQuery(P((u32)a), &m, sizeof m) || m.State != MEM_COMMIT ||
-            (m.Protect & (PAGE_NOACCESS | PAGE_GUARD)) ||
-            ((m.Protect & 0xff) != PAGE_READWRITE && (m.Protect & 0xff) != PAGE_WRITECOPY)) return false;
+            (m.Protect & (PAGE_NOACCESS | PAGE_GUARD))) return false;
+        const auto access = m.Protect & 0xff;
+#ifdef _WIN32
+        if (access != PAGE_READWRITE && access != PAGE_WRITECOPY) return false;
+#else
+        if (access != PAGE_READWRITE) return false;
+#endif
         const u64 next = (u64)(uintptr_t)m.BaseAddress - (u64)(uintptr_t)g_mem + m.RegionSize;
         if (next <= a) return false;
         a = next;
@@ -365,9 +377,12 @@ static std::string probe_menu(PPUContext& ctx,const char* op) {
         if (!manual_probe_solo(ctx) || !manual_player_ready()) return "0";
         const auto row=probe_row(index);
         if (verb=="delete") {
-            const bool ok=row[0]=='V' && recycle(probe_path(index));
-            kz_log("manual saves: recycle slot %d result %d",index,(int)ok);
-            rsx::show_manual_notice(ok ? rsx::SlotRecycled : rsx::SaveFailed);
+            const auto path=probe_path(index);
+            std::error_code ec;
+            const bool ok=row[0]=='V' && std::filesystem::is_regular_file(std::filesystem::symlink_status(path,ec)) &&
+                std::filesystem::remove(path,ec);
+            kz_log("manual saves: delete slot %d result %d",index,(int)ok);
+            rsx::show_manual_notice(ok ? rsx::SlotDeleted : rsx::DeleteFailed);
             return "0";
         }
         const int action=verb=="load" ? 2 : (verb=="save" || verb=="replace") ? 1 : 0;
@@ -542,4 +557,4 @@ static bool probe_disk_init() {
     kz_log("manual saves: disk restore update hooks installed");
     return true;
 }
-#endif // _WIN32
+#endif

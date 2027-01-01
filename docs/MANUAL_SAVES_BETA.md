@@ -1,6 +1,6 @@
-# Manual saves for solo campaign (Windows beta)
+# Manual saves for solo campaign (Beta)
 
-**K3XPC 1.3.0 · Windows · Offline solo campaign only** (BCUS98234 update 1.14)
+**K3XPC 1.3.0 · Windows, Linux and Steam Deck · Offline solo campaign only** (BCUS98234 update 1.14)
 
 Build and launch normally. No extra flags, scripts or special profile are needed.
 The Campaign menu can load a slot before a mission starts. Saving, deleting,
@@ -8,10 +8,9 @@ quick actions and their key bindings are available only in solo campaign.
 Signing in to an online server, starting multiplayer, Botzone or split-screen
 co-op disables the feature and cancels pending requests.
 
-**Native Linux and Steam Deck builds** compile without the manual save hooks,
-menu entries, key bindings, notifications and file handling. The same exclusion
-applies to other non-Windows builds. Normal checkpoints and Continue stay
-available.
+**Native Linux and Steam Deck** use the same slot format and campaign menus.
+Use a keyboard or map Deck controls to F5 and F8 in Steam Input for quick actions.
+Native Linux and Deck gameplay testing is pending. Other platforms remain excluded.
 
 This branch targets 1.3.0. The gameplay results below come from earlier Windows
 builds. Repeat the checklist on 1.3.0 before marking the draft ready for review.
@@ -40,7 +39,7 @@ a mission changes. Use a test profile or keep a backup of your progress.
 
 | Action | How to use it |
 | --- | --- |
-| Save, load or delete | Pause solo campaign and choose **Manual Saves (Beta)**. Overwrite and delete require confirmation. Back cancels. |
+| Save, load or delete | Pause solo campaign and choose **Manual Saves (Beta)**. Overwrite and delete require confirmation. Back cancels. Confirmed deletion is permanent and bypasses the Recycle Bin and Trash. |
 | Load after restarting | Choose **Campaign → Load Manual Save (Beta)**. The list includes the quicksave. |
 | Quick Save | **F5** replaces the quicksave only. Wait for **Quick save complete** before exiting. |
 | Delete a quicksave | In the pause menu, choose **Manual Saves (Beta) → Delete Save**, select the quicksave and confirm. **Back** cancels. |
@@ -119,8 +118,7 @@ does not establish where a file came from.
   save menu and key bindings are absent. F5 and F8 must leave all slot files
   unchanged and produce no messages or loading screen. Return to offline solo
   play and verify that no earlier request runs.
-- On native Linux, verify normal campaign checkpoints and the absence of
-  manual save controls. No manual save directory should be created.
+- On native Linux and Steam Deck, repeat the solo and blocked-mode tests. Check the restore cover, save notices and key bindings. Confirm Back preserves a disposable slot and Delete removes only that slot.
 - For unexpected behavior, include the section, difficulty, action and
   relevant `manual saves:` lines from `userdata/k3xpc.log` on a normal launch.
   Copy those lines before the next launch.

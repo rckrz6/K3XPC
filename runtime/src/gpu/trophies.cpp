@@ -3,8 +3,8 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
-#ifdef _WIN32
 #include "../manual_notice.h"
+#ifdef _WIN32
 #include <d2d1.h>
 #include <dwrite.h>
 #include <wincodec.h>
@@ -54,10 +54,10 @@ static IWICImagingFactory* new_wic() { CoInitializeEx(nullptr, COINIT_MULTITHREA
 
 // ---- the pop-up
 static std::mutex toast_lock; static std::condition_variable toast_cv; static Picture toast; static std::atomic<bool> toast_ready{ false };
-#ifdef _WIN32
+#if KZ_GAME == 3 && (defined(_WIN32) || defined(K2XPC_LINUX))
 static std::atomic<int> saved_slot{0};
 static std::atomic<bool> save_labels_ready{false};
-static constexpr int save_notice_count=QuickLoadTimeout;
+static constexpr int save_notice_count=DeleteFailed;
 static Picture save_labels[save_notice_count];
 void show_manual_notice(int slot) {
     if (slot==ClearManualNotices) saved_slot.store(slot);
@@ -70,6 +70,8 @@ void show_manual_notice(int slot) {
         }
     } else if (slot>=1 && slot<=save_notice_count) saved_slot.store(slot);
 }
+#endif
+#ifdef _WIN32
 static bool paint_toast(const TrophyNotice& n, float u, Picture& out, bool saved=false) {
     static IWICImagingFactory* const wic = new_wic(); static Com<ID2D1Factory> d2d; static Com<IDWriteFactory> dw;
     if (!d2d.p) { D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, d2d.put()); DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory), (IUnknown**)dw.put()); } if (!wic || !d2d.p || !dw.p) return false;
@@ -104,7 +106,20 @@ static bool paint_toast(const TrophyNotice& n, float u, Picture& out, bool saved
     if (FAILED(rt->EndDraw())) return false; out.w = w; out.h = h; out.px.resize((size_t)w * h * 4); WICRect r{ 0, 0, (INT)w, (INT)h }; return SUCCEEDED(bm->CopyPixels(&r, w * 4, (UINT)out.px.size(), out.px.data()));
 }
 #else
-static bool paint_toast(const TrophyNotice& n, float u, Picture& out) { // the same with canvas.h
+static bool paint_toast(const TrophyNotice& n, float u, Picture& out, bool saved=false) { // the same with canvas.h
+    if (saved) {
+        const auto msg = text_wide(n.name.c_str());
+        const float size = 25 * u;
+        const auto metrics = text_measure(Face::condensed, size, msg);
+        const int w = (int)std::ceil(metrics.w + 40*u), h = (int)std::ceil(54*u);
+        if (w <= 0 || h <= 0) return false;
+        Canvas c(w,h);
+        c.box(0,0,w,h,0x050202,0.9f);
+        c.box(0,0,w,std::max(1.f,2*u),0xD8281A);
+        c.text(Face::condensed,size,20*u,(h-metrics.h)/2,msg,0xFFF1D2);
+        out.w=w; out.h=h; out.px=std::move(c.px);
+        return true;
+    }
     const std::wstring what = text_wide(n.name.c_str()); const char* const grade = n.grade == 'P' ? "PLATINUM" : n.grade == 'G' ? "GOLD" : n.grade == 'S' ? "SILVER" : "BRONZE"; const u32 metal = n.grade == 'P' ? 0xB9CBDD : n.grade == 'G' ? 0xD9A93C : n.grade == 'S' ? 0xB8BDC2 : 0xB87443;
     const std::wstring head = text_wide(tr("TROPHY EARNED")), kind = text_wide(tr(grade)); const float small = 15.5f * u, hw = text_measure(Face::condensed_bold, small, head).w, kw = text_measure(Face::condensed_bold, small, kind).w, want = text_measure(Face::condensed, 25 * u, what).w; // as wide as its name needs; a longer name takes a second line
     const float left = 118 * u, inner = std::clamp(std::max(want + 2 * u, hw + kw + 60 * u), 266 * u, 506 * u), size = (want > 506 * u ? 21 : 25) * u; const auto rows = text_wrap(Face::condensed, size, what, inner, 2); const int w = (int)std::ceil(left + inner + 20 * u), h = (int)std::ceil(112 * u); Canvas c(w, h);
@@ -121,7 +136,7 @@ static bool paint_toast(const TrophyNotice& n, float u, Picture& out) { // the s
 #endif
 static void toast_painter() { // asleep until a trophy is completed
     SetThreadDescription(GetCurrentThread(), L"trophy pop-ups"); SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
-#if KZ_GAME == 3 && defined(_WIN32)
+#if KZ_GAME == 3 && (defined(_WIN32) || defined(K2XPC_LINUX))
     // Prepare notifications independently of the game thread and menu startup order.
     {
         while (!lines()) Sleep(200);
@@ -129,7 +144,8 @@ static void toast_painter() { // asleep until a trophy is completed
         for (int i=0; i<save_notice_count; ++i) {
             TrophyNotice label{};
             switch (i+1) {
-                case SlotRecycled: label.name="Save moved to Recycle Bin"; break;
+                case SlotDeleted: label.name="Save deleted"; break;
+                case DeleteFailed: label.name="Delete failed"; break;
                 case SaveFailed: label.name="Save operation failed"; break;
                 case LoadCancelled: label.name="Load cancelled"; break;
                 case QuickSaveComplete: label.name="Quick save complete"; break;
@@ -220,7 +236,7 @@ void trophies_present(Present& p) {
             const double a = t < COME ? 1 - t / COME : t > COME + STAY ? (t - COME - STAY) / LEAVE : 0, away = t < COME ? a * a * a : a * a; // how far it is out
             p.over.push_back({ use(ti), false, (float)(away * ti->w * .6), 0, (float)ti->w, (float)ti->h, 0, 0, 0, 0, 0, 0, (float)std::min(1.0, away * 1.2) }); }
     }
-#ifdef _WIN32
+#if KZ_GAME == 3 && (defined(_WIN32) || defined(K2XPC_LINUX))
     static Image* saved_image = nullptr;
     static u64 saved_at = 0;
     static u64 notice_duration = 0;

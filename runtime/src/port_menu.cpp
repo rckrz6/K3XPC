@@ -10,6 +10,9 @@
 #pragma comment(lib, "bcrypt.lib")
 #else
 #include "hashes.h"
+#if KZ_GAME == 3 && defined(K2XPC_LINUX)
+#include <bcrypt.h>
+#endif
 #endif
 #include "sysutil.h"
 #include "hle.h"
@@ -18,7 +21,7 @@
 #include <algorithm>
 #include "port_text.h"
 #include "services.h"
-#if KZ_GAME == 3 && defined(_WIN32)
+#if KZ_GAME == 3 && (defined(_WIN32) || defined(K2XPC_LINUX))
 #include "net.h"
 #include "dialogs.h"
 #include "game_build.h"
@@ -34,7 +37,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
-#if KZ_GAME == 3 && defined(_WIN32)
+#if KZ_GAME == 3 && (defined(_WIN32) || defined(K2XPC_LINUX))
 #include <string_view>
 #endif
 
@@ -369,7 +372,7 @@ static bool k3_keys(std::string& s) {
     line("gRoot:GetTag(\"sens_\" .. i):SetValue(\"1\")"); line("gRoot:GetTag(\"bar_\" .. i):SetValue(\"\" .. (100 * ceTrace(\"PORTs\" .. i)))"); line("end");
     line("for r = 0, " + std::to_string(ROW_ACTIONS - 1) + " do"); line("gRoot:GetTag(\"row_\" .. r):SetValue(ceTrace(\"PORTJ\" .. r))"); line("end"); line("for r = " + std::to_string(ROW_ACTIONS) + ", " + last + " do"); line("gRoot:GetTag(\"key_\" .. r):SetAttribute(\"text\", ceTrace(\"PORTV\" .. r))"); line("end"); line("end");
     line("function OnPageOn()"); line("PortLang()"); line("gRoot:GetTag(\"txt_title\"):SetValue(ceTrace(\"PORTM-1\"))"); line("for i = 0, " + sliders + " do"); line("gRoot:GetTag(\"sens_\" .. i):SetAttribute(\"label\", ceTrace(\"PORTN\" .. i))"); line("end");
-#if KZ_GAME == 3 && defined(_WIN32)
+#if KZ_GAME == 3 && (defined(_WIN32) || defined(K2XPC_LINUX))
     // The settings page is shared. Check the current mode each time it opens.
     line("local solo = ceTrace(\"PORTjkeys\") == \"1\"");
     line("for i = " + std::to_string(ROW_ACTIONS + int(A_QUICK_SAVE)) + ", " + last + " do");
@@ -394,7 +397,7 @@ static bool k3_film(std::string& s, const char* data, const char* skip) {
         + "function OnPageOff()" + nl + "ceTrace(\"PORTf0\")" + nl + "end" + nl;
     const std::string on = "\t\tfunction OnPageOn()" + nl; return replace_once(s, on, tell + on + "PortFilm()" + nl) && replace_once(s, data, std::string(data) + "PortFilm()" + nl);
 }
-#if KZ_GAME == 3 && defined(_WIN32)
+#if KZ_GAME == 3 && (defined(_WIN32) || defined(K2XPC_LINUX))
 static std::atomic<u64> manual_cover_until{0};
 bool manual_restore_cover() {
     const auto until=manual_cover_until.load();
@@ -402,7 +405,7 @@ bool manual_restore_cover() {
 }
 #endif
 static bool k3_film_loading(std::string& s) {
-#if KZ_GAME == 3 && defined(_WIN32)
+#if KZ_GAME == 3 && (defined(_WIN32) || defined(K2XPC_LINUX))
     if (!k3_film(s, "\t\t\tgMoviePaused   = (\"true\" == gRoot:GetTag(\"moviedata\"):GetData(\"moviepaused/text()\"))\r\n", "gLoadingDone")) return false;
     if (!manual_probe_installed) return true;
     const std::string start="\t\t\tgMenu:FadeUp(0.0)"+nl;
@@ -464,7 +467,7 @@ static bool k3_quit(std::string& s, const char* script, const char* cls, const s
     return replace_once(s, after, after + k3_quit_items(script, cls)) && (s.find(k3_ask) != s.npos || replace_once(s, data, "\t" + k3_ask + nl + data))
         && replace_once(s, on, k3_lang_function() + k3_quit_script(script) + on + "PortShow(\"ltm_port_quit\", PortLang())" + nl);
 }
-#if KZ_GAME == 3 && defined(_WIN32)
+#if KZ_GAME == 3 && (defined(_WIN32) || defined(K2XPC_LINUX))
 // Menu requests survive unpausing. Hotkeys require uninterrupted gameplay.
 static constexpr int quick_load_request = 3;
 static constexpr int quick_save_request = 4;
@@ -620,7 +623,7 @@ function PortSlotClose(e)
         msg = "REPLACE THE SAVE IN SLOT "..msIndex.."?"
         verb = "REPLACE"
     elseif msAction == "delete" then
-        msg = "MOVE "..target.." TO THE RECYCLE BIN?"
+        msg = "PERMANENTLY DELETE "..target.."? THIS CANNOT BE UNDONE."
         verb = "DELETE"
     else
         msIndex = ""
@@ -643,7 +646,7 @@ end
 }
 #endif
 static bool k3_campaign_pause(std::string& s) { // The game quits when its fade is over (FadeDone). Closing the menu before that, with circle or START, left the game going with its sound faded: not while it fades
-#if KZ_GAME == 3 && defined(_WIN32)
+#if KZ_GAME == 3 && (defined(_WIN32) || defined(K2XPC_LINUX))
     const std::string quit = "<listitem class=\"campoptions\" label=\"@key{menu_quit}\" value=\"OnQuitClose\" onaccept=\"script(optionsscript,OpenDialog)\" />" + nl;
     if (!(k3_quit(s, "optionsscript", "campoptions", quit, "")
         && replace_once(s, "oncancel=\"quit()\"", "oncancel=\"script(optionsscript, BackToGame)\"") && replace_once(s, "function BackToGame()" + nl, "function BackToGame()" + nl + "if (gCheckForFadeComplete) then" + nl + "return" + nl + "end" + nl))) return false;
@@ -697,7 +700,7 @@ static bool k3_match_pause(std::string& s) { // PC SETTINGS above QUIT, as the g
         && replace_once(s, "\t\tfunction OnPageOn()" + nl, "\t\tfunction OnPageOn()" + nl + "ceTrace(\"PORTm1\")" + nl + "PortShow(\"ltm_port_pc\", PortLang())" + nl);
 }
 static bool k3_spawn(std::string& s) { return replace_once(s, "\t\tfunction OnPageOn()" + nl, "\t\tfunction OnPageOn()" + nl + "ceTrace(\"PORTm1\")" + nl); } // CAREER SELECTION, where every match begins
-#if KZ_GAME == 3 && defined(_WIN32)
+#if KZ_GAME == 3 && (defined(_WIN32) || defined(K2XPC_LINUX))
 static bool k3_manual_lobby(std::string& s) {
     if (!manual_probe_installed) return true;
     const std::string focus="\t\t\tOnFocusChange()"+nl;
@@ -776,7 +779,7 @@ gRoot:GetTag("ltm_manual_load"):SetEnabled(manual)
 #endif
 static bool k3_main(std::string& s) { // the main menu: PC SETTINGS and TROPHIES below OPTIONS
     const std::string opt = "<listitem label=\"@key{menu_options}\" onaccept=\"open(file:///common/mainsettings.gum)\"/>" + nl;
-#if KZ_GAME == 3 && defined(_WIN32)
+#if KZ_GAME == 3 && (defined(_WIN32) || defined(K2XPC_LINUX))
     if (manual_probe_installed) {
         const std::string enter="gMenu:DoAction(\"open(file:///campaign/campaignlobby.gum)\")";
         const std::string tail="gRoot:GetTag(\"dopt_control_ok_mc\"):SetEnabled(false)"+nl+"\t\t\tend"+nl;
@@ -795,7 +798,7 @@ static bool k3_pause(std::string& s) { // OPTIONS of the pause menu: PC SETTINGS
     return replace_once(s, last, last + k3_items("ltm_port_pc", "PC SETTINGS", (std::string("open(") + k3_pc_page + ")").c_str(), "wide"))
         && replace_once(s, "\t<script id=\"settingscript\">" + nl + "<![CDATA[", "\t<script id=\"settingscript\">" + nl + "<![CDATA[" + nl + k3_lang_function() + "function OnPageOn()" + nl + "PortShow(\"ltm_port_pc\", PortLang())" + nl + "end" + nl);
 }
-#if KZ_GAME == 3 && defined(_WIN32)
+#if KZ_GAME == 3 && (defined(_WIN32) || defined(K2XPC_LINUX))
 static bool k3_manual_basic_loading(std::string& s) {
     if (!manual_probe_installed) return true;
     // A fast level may already be ready when the replacement page opens.
@@ -805,11 +808,11 @@ static bool k3_manual_basic_loading(std::string& s) {
 }
 #endif
 static const Page pages_kz3[] = {
-#if KZ_GAME == 3 && defined(_WIN32)
+#if KZ_GAME == 3 && (defined(_WIN32) || defined(K2XPC_LINUX))
     { "/COMMON/BASICLOADING.GUM", "/COMMON/BASICLOADING.GUM", "", k3_manual_basic_loading },
 #endif
     { "/GUM/LOGO.GUM", "/GUM/LOGO.GUM", "", k3_logo }, { "/GUM/PREINTRO.GUM", "/GUM/PREINTRO.GUM", "", k3_story }, { "/GUM/INTRO.GUM", "/GUM/INTRO.GUM", "", k3_first }, { "/GUM/EPILEPSYWARNING.GUM", "/GUM/EPILEPSYWARNING.GUM", "", k3_notice }, { "/GUM/HEALTHWARNING.GUM", "/GUM/HEALTHWARNING.GUM", "", k3_notice }, { "/GUM/TITLESCREEN.GUM", "/GUM/TITLESCREEN.GUM", "", k3_title }, { "/COMMON/LOADING.GUM", "/COMMON/LOADING.GUM", "", k3_film_loading }, { "/COMMON/MOVIEMENU.GUM", "/COMMON/MOVIEMENU.GUM", "", k3_film_scene }, { "/COMMON/DEBUGOPTIONS.GUM", "/COMMON/DEBUGOPTIONS.GUM", "", k3_keys }, { "/GUM/MAINMENU.GUM", "/GUM/MAINMENU.GUM", "", k3_main },
-#if KZ_GAME == 3 && defined(_WIN32)
+#if KZ_GAME == 3 && (defined(_WIN32) || defined(K2XPC_LINUX))
     { "/GUM/CAMPAIGN/CAMPAIGNLOBBY.GUM", "/GUM/CAMPAIGN/CAMPAIGNLOBBY.GUM", "", k3_manual_lobby },
 #endif
     { "/GUM/CAMPAIGN/CAMPAIGNOPTIONS.GUM", "/GUM/CAMPAIGN/CAMPAIGNOPTIONS.GUM", "", k3_campaign_pause }, { "/INGAME/OPTIONS.GUM", "/INGAME/OPTIONS.GUM", "", k3_match_pause }, { "/INGAME/SPAWNSELECT.GUM", "/INGAME/SPAWNSELECT.GUM", "", k3_spawn }, { "/CONNECT/NETWORKERROR.GUM", "/CONNECT/NETWORKERROR.GUM", "", k3_neterror }, { "/CAMPAIGN/CAMPAIGNSETTINGS.GUM", "/CAMPAIGN/CAMPAIGNSETTINGS.GUM", "", k3_pause },
@@ -944,14 +947,14 @@ static void trace_call(PPUContext& ctx, u8* base) { // "PORTK5": row 5 of the co
     auto call = [&](u32 f) { kz_func_table[(f - kz_text_begin) / 4](ctx, base); }; const u64 state = ctx.r[3]; ctx.r[4] = 1; ctx.r[5] = 0; call(to_string); // lua_tolstring(L, 1, nullptr)
     u32 s = (u32)ctx.r[3]; const char* t = s ? (const char*)P(s) : ""; if (strncmp(t, "PORT", 4)) { ctx.r[3] = 0; return; } std::string text;
     switch (t[4]) {
-#if KZ_GAME == 3 && defined(_WIN32)
+#if KZ_GAME == 3 && (defined(_WIN32) || defined(K2XPC_LINUX))
     case 'j':
         text=probe_menu(ctx,t+5);
         break;
 #endif
     case 'p': text = std::string("ltm_port_") + pc_page + "_"; pc_page = "disp"; break; // PC SETTINGS opens, or comes back: the entry of the page that was open
     case 'm': in_match = t[5] == '1';
-#if KZ_GAME == 3 && defined(_WIN32)
+#if KZ_GAME == 3 && (defined(_WIN32) || defined(K2XPC_LINUX))
         if (manual_probe_installed) manual_leave_play(!in_match);
 #endif
         if (!in_match) trophy_rows_prepare(); /* the icons get ready behind the menu */ ctx.r[3] = 0; return; // the main menu, or the pages of a match (in_match, port_settings.h)
@@ -996,7 +999,7 @@ static void hook_trace(u32 entry, u32 name, u32 stub) { // entry: {name, descrip
     const u32 slot = stub + 4; if (ld32(P(entry)) != name || strcmp((char*)P(name), "ceTrace") || ld32(P(stub)) != 0x38600000 || ld32(P(slot)) != 0x4E800020 || kz_func_table[(slot - kz_text_begin) / 4]) { kz_log("port menu: not the expected executable, the menu cannot change settings"); return; }
     u32 toc = ld32(P(ld32(P(entry + 4)) + 4)); kz_func_table[(slot - kz_text_begin) / 4] = trace_call; st32(P(stub), slot); st32(P(stub + 4), toc); st32(P(entry + 4), stub); // the stub's own words, which nothing executes, serve as the descriptor
 }
-#if KZ_GAME == 3 && defined(_WIN32)
+#if KZ_GAME == 3 && (defined(_WIN32) || defined(K2XPC_LINUX))
 #include "manual_notice.h"
 #include "manual_disk_probe.h"
 // Use only the two fixed calls, on the level scripting thread, not the pause-menu Lua state.
@@ -1248,7 +1251,7 @@ void port_menu_init() {
 #ifndef K3XPC_GUI
     if (getenv("KZ_LUA_LIVE")) { PPUFunc*& f = kz_func_table[(0x873280 - kz_text_begin) / 4]; game_time_orig = f; f = game_time; }
 #endif
-#if KZ_GAME == 3 && defined(_WIN32)
+#if KZ_GAME == 3 && (defined(_WIN32) || defined(K2XPC_LINUX))
     manual_probe_init();
 #endif
     port_menu_overlay(fs_disc_root() / "PS3_GAME" / "USRDIR" / "data_ps3.psarc"); // now: the patches it takes over are hidden before the game lists them
