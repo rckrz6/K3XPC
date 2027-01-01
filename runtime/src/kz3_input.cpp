@@ -103,8 +103,23 @@ static void weapon_tab(Joy& j, bool on, bool key, int wheel) {
 
 static void share_tick(Joy& j, u32 at, bool listens); bool kz3_skip_asked(); // kz3_cutscene.cpp
 static u32 skip_from = 0; static u64 skip_at = 0; PPU_FUNC(orig_004DE160);
+// The game compares analog pressure with the joystick settings' per-button bytes.
+// The stock L2/R2 values are 150/255 (~59%); use 13/255 (~5%) so the host gate controls activation.
+// Leave non-stock settings untouched; input.cpp gates analog pressure and digital bits together.
+static void lower_trigger_thresholds(u32 at) {
+    constexpr u32 settings_offset = 0x19C, pressure_offset = 0x28;
+    constexpr u8 stock = 150, threshold = 13;
+    static_assert(PB_L2 == 4 && PB_R2 == 5);
+    if (!mem_ok(at) || !guest_mapped(at + settings_offset)) return;
+    const u32 settings = ld32(P(at + settings_offset));
+    if (!mem_ok(settings) || !guest_mapped(settings + pressure_offset + PB_L2)
+        || !guest_mapped(settings + pressure_offset + PB_R2)) return;
+    u8* pressure = P(settings + pressure_offset);
+    if (pressure[PB_L2] == stock && pressure[PB_R2] == stock)
+        pressure[PB_L2] = pressure[PB_R2] = threshold;
+}
 HOOK(004DC190) { // one update per logic tick: (joystick)
-    const u32 at = (u32)ctx.r[3]; orig_004DC190(ctx, base);
+    const u32 at = (u32)ctx.r[3]; lower_trigger_thresholds(at); orig_004DC190(ctx, base);
     Joy* j = joy(at); if (!j) { j = &joys[0]; for (auto& k : joys) if (k.used < j->used) j = &k; *j = {}; j->at = at; for (int k = 0; k < KEY_COUNT; k++) j->seen[k] = presses[k]; j->mx = moved_x; j->my = moved_y; j->round = circled; j->side = sided; }
     ticked = true; const bool hears = game_listens(), on = hears && has_keys(at); j->used = now_ms(); if (hears) last_tick = j->used; share_tick(*j, at, hears);
     if (static bool said; kz3_split() != said) { said = !said; kz_log("split screen: %s", said ? pad_seated() ? "keyboard and mouse, and a controller" : "two controllers" : "over"); }

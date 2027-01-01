@@ -257,9 +257,9 @@ static bool k3_settings(std::string& s, int title, const std::vector<int>& which
             rows += "\t\t\t<select id=\"row_" + R + "\" label=\"\" width=\"650\" optionwidth=\"250\" onchange=\"script(portscript, Move" + R + ")\"><selectitem id=\"sa_" + R + "\" value=\"0\">.</selectitem><selectitem id=\"sb_" + R + "\" value=\"1\" selected=\"true\">.</selectitem><selectitem id=\"sc_" + R + "\" value=\"2\">.</selectitem></select>" + nl;
             add(show, "v = ceTrace(\"PORTT" + R + "\")"); for (const char* c : { "sa_", "sb_", "sc_" }) add(show, std::string("gRoot:GetTag(\"") + c + R + "\"):SetAttribute(\"text\", v)"); add(show, "gRoot:GetTag(\"row_" + R + "\"):SetValue(\"1\")");
         } else if (const int bar = gfx_bar(r); bar >= 0) { angles = true;
-            rows += "\t\t\t<select id=\"row_" + R + "\" label=\"\" width=\"650\" optionwidth=\"" + (gfx_bar_list(r) ? "250" : "170") + "\" onchange=\"script(portscript, Move" + R + ")\"><selectitem id=\"sa_" + R + "\" value=\"0\">.</selectitem><selectitem id=\"sb_" + R + "\" value=\"1\" selected=\"true\">.</selectitem><selectitem id=\"sc_" + R + "\" value=\"2\">.</selectitem></select>" + nl
+            rows += "\t\t\t<select id=\"row_" + R + "\" label=\"\" width=\"650\" optionwidth=\"" + ((gfx_bar_list(r) || r == GFX_TRIGGER_THRESHOLD) ? "250" : "170") + "\" onchange=\"script(portscript, Move" + R + ")\"><selectitem id=\"sa_" + R + "\" value=\"0\">.</selectitem><selectitem id=\"sb_" + R + "\" value=\"1\" selected=\"true\">.</selectitem><selectitem id=\"sc_" + R + "\" value=\"2\">.</selectitem></select>" + nl
                 + "\t\t\t<progressbar id=\"bar_" + R + "\" currentvalue=\"0\" minvalue=\"0\" maxvalue=\"100\" step=\"0\" width=\"" + std::to_string(KZ3_BAR + SLIDE_COUNT + bar) + "\" showvalue=\"false\"/>" + nl;
-            add(show, "v = ceTrace(\"PORT" + std::string(gfx_bar_list(r) ? "T" : "Y") + R + "\")"); for (const char* c : { "sa_", "sb_", "sc_" }) add(show, std::string("gRoot:GetTag(\"") + c + R + "\"):SetAttribute(\"text\", v)");
+            add(show, "v = ceTrace(\"PORT" + std::string((gfx_bar_list(r) || r == GFX_TRIGGER_THRESHOLD) ? "T" : "Y") + R + "\")"); for (const char* c : { "sa_", "sb_", "sc_" }) add(show, std::string("gRoot:GetTag(\"") + c + R + "\"):SetAttribute(\"text\", v)");
             add(show, "gRoot:GetTag(\"row_" + R + "\"):SetValue(\"1\")"); add(show, "gRoot:GetTag(\"bar_" + R + "\"):SetValue(\"\" .. (100 * ceTrace(\"PORTb" + R + "\")))");
             if (r == GFX_AIM_FOV) { rows += std::string("\t\t\t<listitem id=\"row_reset\" label=\"\" width=\"650\" onaccept=\"script(portscript, Reset)\"/>") + nl; add(labels, "gRoot:GetTag(\"row_reset\"):SetAttribute(\"label\", ceTrace(\"PORTA-3\"))"); }
         } else {
@@ -330,7 +330,7 @@ static bool k3_neterror(std::string& s) {
 // CONTROLLER: VIBRATION, the dead zones of the sticks, and below them CUSTOM CONTROLS (pad_map.h), row by row as pad_map.cpp has them. A value or a slider is a select of three values that all say the same, and going to the first or the last is a step; a row that is pressed
 // has one value, and accept is the press. The script speaks through "PORTw": L label, V value, S where a slider's bar stands, P press, + and - a step.
 static bool k3_pad(std::string& s) {
-    if (!k3_settings(s, -2, { GFX_VIBRATION, GFX_ZONE_LEFT, GFX_ZONE_RIGHT, GFX_GYRO, GFX_BUTTON_ICONS })) return false; std::string rows, show, labels, f; auto add = [&](std::string& to, const std::string& l) { to += l + nl; };
+    if (!k3_settings(s, -2, { GFX_VIBRATION, GFX_ZONE_LEFT, GFX_ZONE_RIGHT, GFX_TRIGGER_THRESHOLD, GFX_GYRO, GFX_BUTTON_ICONS })) return false; std::string rows, show, labels, f; auto add = [&](std::string& to, const std::string& l) { to += l + nl; };
     const auto group = [&](std::string& to, auto is, std::initializer_list<const char*> body) { for (int r = 0; r < pad_rows(); r++) if (is(r)) { int e = r; while (e + 1 < pad_rows() && is(e + 1)) e++; add(to, "for r = " + std::to_string(r) + ", " + std::to_string(e) + " do"); for (const char* l : body) add(to, l); add(to, "end"); r = e; } };
     for (int r = 0; r < pad_rows(); r++) { const std::string R = std::to_string(r); const int kind = pad_row_kind(r);
         if (kind == PK_PRESS) { rows += "\t\t\t<select id=\"pad_" + R + "\" label=\"\" width=\"650\" optionwidth=\"250\" onaccept=\"script(portscript, PadPress)\"><selectitem id=\"padv_" + R + "\" value=\"" + R + "\">.</selectitem></select>" + nl; continue; }
@@ -341,9 +341,9 @@ static bool k3_pad(std::string& s) {
     group(show, [](int r) { return pad_row_kind(r) == PK_SLIDER; }, { "gRoot:GetTag(\"padbar_\" .. r):SetValue(\"\" .. (100 * ceTrace(\"PORTwS\" .. r)))" });
     group(show, [](int r) { return pad_row_kind(r) == PK_PRESS; }, { "gRoot:GetTag(\"padv_\" .. r):SetAttribute(\"text\", ceTrace(\"PORTwV\" .. r))" });
     group(labels, [](int) { return true; }, { "gRoot:GetTag(\"pad_\" .. r):SetAttribute(\"label\", ceTrace(\"PORTwL\" .. r))" });
-    add(f, "function PadShow()"); add(f, "local v"); f += show; add(f, "end"); for (const char* l : { "function PadPress(e)", "ceTrace(\"PORTwP\" .. e:GetSender():GetValue())", "PadShow()", "end", "function OnTimer()", "if ceTrace(\"PORTC\") then", "PadShow()", "end", "gRoot:GetTag(\"timer\"):Reset()", "end" }) add(f, l);
+    add(f, "function PadShow()"); add(f, "local v"); f += show; add(f, "end"); for (const char* l : { "function PadPress(e)", "ceTrace(\"PORTwP\" .. e:GetSender():GetValue())", "PadShow()", "end" }) add(f, l);
     return replace_once(s, "\t\t</list>" + nl, rows + "\t\t</list>" + nl) && replace_once(s, "PortLang()" + nl + "gRoot", "PortLang()" + nl + labels + "PadShow()" + nl + "gRoot") && replace_once(s, "]]>", f + "]]>")
-        && replace_once(s, "\t<script id=\"portscript\">", "\t<timer id=\"timer\" reset-on-input=\"false\" countdown=\"100\" on-timer-end=\"script(portscript, OnTimer)\"/>" + nl + "\t<script id=\"portscript\">");
+        && replace_once(s, "if ceTrace(\"PORTC\") then" + nl + "Show()" + nl, "if ceTrace(\"PORTC\") then" + nl + "Show()" + nl + "PadShow()" + nl);
 }
 // MOUSE AND KEYBOARD: one set of rows, whose words the script asks for in the player's language ("PORTM" and "PORTN"). A sensitivity is a select of three values that all say the number: going to the first
 // or the last is a step down or up (PORTH), after which it stands in the middle again. Under it a bar shows where the number is; the pointer drags it, known by its width (kz3_cursor.cpp). A key's row
