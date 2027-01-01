@@ -1,14 +1,20 @@
-# Manual saves (Alpha) for K3XPC 1.2.4 on Windows
+# Manual saves (Beta) for K3XPC 1.2.4 on Windows
 
-Use Start-ManualSaveProbe.ps1 with the isolated test profile, BCUS98234 update
-1.14. Back up the test profile before experimenting. A mission change can
-trigger normal autosaves. Keep your regular playthrough separate.
+This Windows build supports solo campaign on BCUS98234 update 1.14. Keep the
+beta in its own folder, separate from your regular installation. Back up the
+profile before testing. A mission change can trigger normal autosaves.
+
+Run `Start-ManualSavesBeta.ps1` from the extracted folder with PowerShell 7.4
+or later. Use `-GameRoot` to point to an existing built game and `-CheckOnly`
+to check paths without launching. The launcher reuses the existing
+`manual-save-probe-userdata` folder next to the beta executable. Keep that
+folder in place when updating so your slots and key bindings carry over.
 
 ## Menus
 
-- Campaign > Load Manual Save (Alpha) starts an offline campaign load.
+- Campaign > Load Manual Save (Beta) starts an offline campaign load.
   The saved start point must be available in solo Mission Select.
-- Pause in solo campaign and choose Manual Saves (Alpha) to save, load or delete. The five slots appear
+- Pause in solo campaign and choose Manual Saves (Beta) to save, load or delete. The five slots appear
   in the game menu. Successful writes show the slot number for two seconds.
   Overwrite and delete require confirmation. Back cancels.
 - Continue and Restart Last Checkpoint still use the game's checkpoint.
@@ -33,8 +39,8 @@ trigger normal autosaves. Keep your regular playthrough separate.
 
 ## What the game can restore
 
-The game writes a native campaign snapshot. It reconstructs the world upon
-loading. This is not a frame-by-frame recording of the running process.
+Manual saves use the game's campaign snapshot. The engine rebuilds the world
+from that snapshot and can reset some temporary details.
 
 - In same-section tests, position, overall ammo, grenades and enemy kills
   persisted. The game can refill a magazine when rebuilding a weapon.
@@ -56,7 +62,7 @@ loading. This is not a frame-by-frame recording of the running process.
 - Slots without a difficulty can only be restored from the same section.
   Resave to another slot on the desired difficulty to enable mission loading.
   V2 and V3 files are checked before loading. V3 magazine records are ignored.
-  Only use your own files. Checksums detect damage, not malicious content.
+  Use only your own saves. Checksums help detect accidental file damage.
 
 ## Loading movies
 
@@ -66,8 +72,9 @@ even if stopping the movie does not trigger the usual movie-end callback.
 If playback continues, the normal skip is requested when loading finishes.
 Audio output stays enabled. A loading screen covers manual restores even when no
 movie plays. The mission transition times out after two minutes and the
-native restore has a separate 15-second limit. Gamepad actions except Start are suppressed while
-it is visible. Separate story movies and ordinary Continue are unchanged.
+native restore has a separate 15-second limit. During the loading screen,
+gameplay input is suppressed. Start or the pause key can still bring up the
+pause menu. Separate story movies and ordinary Continue are unchanged.
 
 ## Test checklist
 
@@ -76,3 +83,6 @@ it is visible. Separate story movies and ordinary Continue are unchanged.
 2. From another mission load the same slot. Verify the position and objectives.
 3. Check that Restart Last Checkpoint and Continue still use normal checkpoints.
 4. Cancel an overwrite, restart and verify both slots. Delete only a spare.
+5. Rebind Quick Save and Quick Load. Check the menu hints and load a quicksave
+   from a different mission. Verify that the regular slots remain intact.
+6. Check that the hotkeys stay inactive during films, menus and co-op.

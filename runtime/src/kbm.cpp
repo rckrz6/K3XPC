@@ -86,7 +86,7 @@ static void key_event(int k, bool down) {
             if (k == bound[A_FIRE]) { shot_x = moved_x.load(); shot_y = moved_y.load(); }
 #if KZ_GAME == 3 && defined(_WIN32)
             const int op = k == bound[A_QUICK_SAVE] ? 1 : k == bound[A_QUICK_LOAD] ? 2 : 0;
-            if (op && kz3_mouse_for_view()) quick_edge.store((now_ms() << 2) | op);
+            if (op && manual_probe_installed && kz3_mouse_for_view()) quick_edge.store((now_ms() << 2) | op);
 #endif
             presses[k]++;
         }

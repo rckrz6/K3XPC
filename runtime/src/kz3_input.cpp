@@ -118,16 +118,28 @@ static void lower_trigger_thresholds(u32 at) {
     if (pressure[PB_L2] == stock && pressure[PB_R2] == stock)
         pressure[PB_L2] = pressure[PB_R2] = threshold;
 }
+#if KZ_GAME == 3 && defined(_WIN32)
+bool manual_restore_cover();
+#endif
 HOOK(004DC190) { // one update per logic tick: (joystick)
     const u32 at = (u32)ctx.r[3]; lower_trigger_thresholds(at); orig_004DC190(ctx, base);
     Joy* j = joy(at); if (!j) { j = &joys[0]; for (auto& k : joys) if (k.used < j->used) j = &k; *j = {}; j->at = at; for (int k = 0; k < KEY_COUNT; k++) j->seen[k] = presses[k]; j->mx = moved_x; j->my = moved_y; j->round = circled; j->side = sided; }
-    ticked = true; const bool hears = game_listens(), on = hears && has_keys(at); j->used = now_ms(); if (hears) last_tick = j->used; share_tick(*j, at, hears);
+    ticked = true;
+    const bool hears = game_listens(), accepts = hears && has_keys(at);
+    // The keyboard path bypasses cellPadGetData. Drain presses and mouse deltas
+    // while the restore is hidden, but leave pause/cancel and readiness intact.
+#if KZ_GAME == 3 && defined(_WIN32)
+    const bool on = accepts && !manual_restore_cover();
+#else
+    const bool on = accepts;
+#endif
+    j->used = now_ms(); if (hears) last_tick = j->used; share_tick(*j, at, hears);
     if (static bool said; kz3_split() != said) { said = !said; kz_log("split screen: %s", said ? pad_seated() ? "keyboard and mouse, and a controller" : "two controllers" : "over"); }
     s64 x = moved_x, y = moved_y; if (int k = bound[A_FIRE]; k && on && presses[k] != j->seen[k]) { x = shot_x; y = shot_y; } // a shot goes where the player aimed when pressing; the rest of the way counts for the next tick
     j->dx = on ? (int)(x - j->mx) : 0; j->dy = on ? (int)(y - j->my) : 0; j->mx = x; j->my = y;
     { const s64 c = circled, l = sided; j->spin = on ? (c - j->round) / 1000. + (l - j->side) * .0004 * mouse_speed : 0; j->round = c; j->side = l; } // radians
     const bool enter = on && (held[0x1C] || held[0x11C] || presses[0x1C] != j->seen[0x1C] || presses[0x11C] != j->seen[0x11C]); if (on && !j->was_on && enter) j->fn[F_SKIP] = 4; // Enter skips; the one that chose something in a menu does not
-    bool down[A_COUNT]{}; for (int a = 0; a < A_COUNT; a++) { const int k = bound[a]; if (!k) continue; bool d = held[k]; const u32 n = presses[k]; if (k >= KEY_WHEEL_UP) d = n != j->seen[k] && !(j->st[a] & 1); else d |= n != j->seen[k]; down[a] = d && on; }
+    bool down[A_COUNT]{}; for (int a = 0; a < A_COUNT; a++) { const int k = bound[a]; if (!k) continue; bool d = held[k]; const u32 n = presses[k]; if (k >= KEY_WHEEL_UP) d = n != j->seen[k] && !(j->st[a] & 1); else d |= n != j->seen[k]; down[a] = d && (a == A_PAUSE ? accepts : on); }
     if (const int k = bound[A_JET]; k && jet_on(user_of(at))) for (int a = 0; a < A_COUNT; a++) if (a != A_JET && a != A_JUMP && a != A_PAUSE && bound[a] == k && down[a]) { down[a] = false; if (logs() && j->st[A_JET] == 0) kz_log("jetpack: its key does not reach %s", kbm_actions[a].id); }
     for (int k = 0; k < KEY_COUNT; k++) if (u32 n = presses[k]; n != j->seen[k]) { if (k >= KEY_WHEEL_UP && on && n - j->seen[k] < 8) { bool took = false; for (int a = 0; a < A_COUNT; a++) took |= bound[a] == k && down[a]; j->seen[k] += took; if (!took) { bool any = false; for (auto& b : bound) any |= b == k; if (!any) j->seen[k] = n; } } else j->seen[k] = n; } // each notch of the wheel is a press of its own
     if (on && !j->was_on) { for (int a = 0; a < A_COUNT; a++) if (down[a]) j->st[a] = 4; for (int f = 0; f < FN; f++) if (fn_act[f] >= 0 && down[fn_act[f]]) j->fn[f] = 4; } j->was_on = on; // the click on RESUME is not a shot
@@ -326,6 +338,9 @@ HOOK(0069A078) { // the soldier's turning: (controller, seconds). +20 the soldie
     const u32 own = mem_ok(data) ? ld32(P(data + 0xAC)) : 0;
     if (user) { camera_angles(ctx, base, who); aiming_now = aims(ctx, base, who); stick_zooms = pad_custom() && user == pad_user(); stick_zoom = stick_zooms ? zoom_factor(ctx, base, who, own, user) : 1; curves(ctx, base, who, data); { Within w(1, 0, 0, dt, false); orig_0069A078(ctx, base); } stick_zooms = false; return; } // the second player of a split screen game
     player_body = who; soldier_self = self; me_x = ldf(who + 0xD0); me_y = ldf(who + 0xD4); me_z = ldf(who + 0xD8); me_dir = atan2f(ldf(who + 0xB0), ldf(who + 0xB4)) * 57.29578f;
+#if KZ_GAME == 3 && defined(_WIN32)
+    if (manual_probe_installed) manual_soldier_world.store(ld32(P(GAME)));
+#endif
     camera_angles(ctx, base, who); const bool aiming = aiming_now = aims(ctx, base, who); stick_zoom = zoom_factor(ctx, base, who, own); stick_zooms = !mouse && pad_custom() && user == pad_user(); curves(ctx, base, who, data); aim_now = (aiming ? aim_speed / 100 : 1.f) * stick_zoom;
     late.took = false; { Within w(1, mem_ok(data) ? ldf(data + 0x2C0) * sens(0) : 0, mem_ok(data) ? ldf(data + 0x9C) * sens(1) : 0, dt, mouse); Without help(self + 0x34C, mouse); orig_0069A078(ctx, base); stick_zooms = false; }
     if (Joy* j = player_joy()) {

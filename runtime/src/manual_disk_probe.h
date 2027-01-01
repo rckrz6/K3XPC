@@ -1,6 +1,6 @@
 #pragma once
 
-// Isolated Windows experiment. V2 stores the live level and section, separate
+// Windows manual saves. V2 stores the live level and section, separate
 // from the engine's per-session scratch file and the old PowerShell capture.
 static constexpr u32 probe_disk_capacity = 0x80000, probe_disk_header = 192;
 static PPUFunc *probe_disk_world_tick_a, *probe_disk_world_tick_b;
@@ -133,8 +133,11 @@ static bool probe_disk_range(u32 at, u32 n) {
     return true;
 }
 static bool probe_manager_idle(u32 m) {
-    return probe_disk_range(m,0x44) && ld32(P(m))==0x00F39640 && !ld32(P(m+8)) &&
-        !ld32(P(m+0x30)) && !ld32(P(m+0x2C));
+    if (!probe_disk_range(m,0x44) || ld32(P(m))!=0x00F39640) return false;
+    // Native restore starts in state 1 and consumes the buffer in state 2.
+    // File I/O and the queue can already be empty while the reader is active.
+    const u32 state=ld32(P(m+4));
+    return state!=1 && state!=2 && !ld32(P(m+8)) && !ld32(P(m+0x30)) && !ld32(P(m+0x2C));
 }
 static u8 probe_active_difficulty() {
     // Mirror the live difficulty getter at 0x7BDDF8 before crosshair overrides.
@@ -259,6 +262,7 @@ static std::string probe_menu(PPUContext& ctx,const char* op) {
         if (!strcmp(op,"node")) return std::to_string(node);
         if (!strcmp(op,"difficulty")) return std::to_string(probe_target[61]);
         if (!strcmp(op,"started")) {
+            manual_soldier_world.store(0);
             kz_log("manual saves: selected campaign level %u node %u difficulty code %u",level,node,(unsigned)probe_target[61]);
             probe_skip_once=true;
             probe_stage(ManualRoute::Waiting,120000);
@@ -299,7 +303,7 @@ static std::string probe_menu(PPUContext& ctx,const char* op) {
         kz_log("manual saves: %s requested",op);
         if (verb=="campaign") return probe_begin(index,ManualRoute::Lobby) ? "1":"0";
         if (index==quick_slot && verb!="load") return "0";
-        if (!manual_probe_solo(ctx) || !kz3_player() || !kz3_soldier()) return "0";
+        if (!manual_probe_solo(ctx) || !manual_player_ready()) return "0";
         const auto row=probe_row(index);
         if (verb=="delete") {
             const bool ok=row[0]=='V' && recycle(probe_path(index));
@@ -318,7 +322,7 @@ static std::string probe_menu(PPUContext& ctx,const char* op) {
         manual_probe_request=action;
         return "1";
     }
-    if (!strcmp(op,"allowed") && manual_probe_solo(ctx) && kz3_player() && kz3_soldier()) return "1";
+    if (!strcmp(op,"allowed") && manual_probe_solo(ctx) && manual_player_ready()) return "1";
     return "0";
 }
 static bool probe_can_restore(u32 manager) {
@@ -357,13 +361,13 @@ static void probe_disk_tick(PPUFunc* orig, PPUContext& ctx, u8* base) {
         const int cancelled=manual_probe_disk_pending.exchange(0);
         manual_cover_until=0;
         if (cancelled) rsx::show_manual_notice(cancelled==1 ? 7 : 8);
-        kz_log("manual save probe: operation %d cancelled (world/mode/time changed)",cancelled); orig(ctx, base); return;
+        kz_log("manual saves: operation %d cancelled (world/mode/time changed)",cancelled); orig(ctx, base); return;
     }
     if (!probe_disk_range(manager, 0x44) || ld32(P(manager)) != 0x00F39640) {
         orig(ctx, base); return;
     }
     const u32 before_state = ld32(P(manager + 4));
-    if (before_state != last_state) { last_state = before_state; kz_log("manual save probe: disk load native state %u", before_state); }
+    if (before_state != last_state) { last_state = before_state; kz_log("manual saves: disk load native state %u", before_state); }
     if (manual_probe_disk_pending.load()==1) {
         const u32 count=ld32(P(manager+8)), queue=ld32(P(manager+12));
         if ((count && (count!=1 || !probe_disk_range(queue,12) || ld32(P(queue))>2 || P(queue+4)[0])) ||
@@ -382,7 +386,7 @@ static void probe_disk_tick(PPUFunc* orig, PPUContext& ctx, u8* base) {
         if (manual_probe_game()!=world || !probe_disk_range(manager,0x44) || ld32(P(manager))!=0x00F39640 || ld32(P(manager+0x34))!=at ||
             !probe_disk_range(at,probe_disk_capacity) || ld32(P(manager+0x2c)) || ld32(P(manager+0x30))) {
             rsx::show_manual_notice(7);
-            kz_log("manual saves: manager changed during capture, check test checkpoint"); manual_probe_disk_pending=0; return;
+            kz_log("manual saves: manager changed during capture, check the campaign checkpoint"); manual_probe_disk_pending=0; return;
         }
         const u32 n=ld32(P(manager+0x38));
         const bool changed=n!=old_n || memcmp(previous.data(),P(at),old_n)!=0;
@@ -407,7 +411,7 @@ static void probe_disk_tick(PPUFunc* orig, PPUContext& ctx, u8* base) {
         manual_probe_disk_pending = false;
         manual_cover_until=0;
         rsx::show_manual_notice(8);
-        kz_log("manual save probe: disk restore rejected at native read (integrity/checkpoint/buffer mismatch); stock restore proceeds");
+        kz_log("manual saves: disk restore rejected at native read (integrity/checkpoint/buffer mismatch); stock restore proceeds");
         orig(ctx, base); return;
     }
     const u32 n = (u32)slot.size() - probe_disk_header;
@@ -426,13 +430,13 @@ static void probe_disk_tick(PPUFunc* orig, PPUContext& ctx, u8* base) {
         if (state != 2) {
             manual_probe_disk_pending = false;
             if (manual_restore_cover()) manual_cover_until=GetTickCount64()+350;
-            kz_log("manual save probe: disk buffer supplied (%u bytes), native state %u, previous native buffer restored; verify gameplay", n, state);
+            kz_log("manual saves: disk buffer supplied (%u bytes), native state %u, previous native buffer restored; verify gameplay", n, state);
         }
     } else {
         manual_probe_disk_pending = false;
         manual_cover_until=0;
         rsx::show_manual_notice(8);
-        kz_log("manual save probe: world changed during disk load; old guest buffer no longer safe to access; verify gameplay");
+        kz_log("manual saves: world changed during disk load; old guest buffer no longer safe to access; verify gameplay");
     }
 }
 static void probe_disk_tick_a(PPUContext& c, u8* b) { probe_disk_tick(probe_disk_world_tick_a, c, b); }
@@ -449,6 +453,6 @@ static bool probe_disk_init() {
     probe_disk_world_tick_b = kz_func_table[(b - kz_text_begin) / 4];
     kz_func_table[(a - kz_text_begin) / 4] = probe_disk_tick_a;
     kz_func_table[(b - kz_text_begin) / 4] = probe_disk_tick_b;
-    kz_log("manual save probe: disk restore update hooks installed");
+    kz_log("manual saves: disk restore update hooks installed");
     return true;
 }
