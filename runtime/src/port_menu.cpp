@@ -527,9 +527,13 @@ static const std::string manual_dialogs=R"gum(<dialog id="dlg_slots" label="MANU
     <dialogoption id="ms5" label="SLOT 5" value="slot5"/>
     <dialogoption id="ms_back" label="@key{menu_legend_back}" value="back"/>
 </dialog>
+<dialog id="dlg_slot_load" label="LOAD" default-focus="ms_load_yes" cancelable="true">
+    <dialogoption id="ms_load_yes" label="LOAD" value="yes"/>
+    <dialogoption id="ms_load_no" label="@key{menu_legend_back}" value="back"/>
+</dialog>
 <dialog id="dlg_slot_check" label="CONFIRM" default-focus="ms_no" cancelable="true">
-    <dialogoption id="ms_no" label="@key{menu_legend_back}" value="back"/>
     <dialogoption id="ms_yes" label="CONFIRM" value="yes"/>
+    <dialogoption id="ms_no" label="@key{menu_legend_back}" value="back"/>
 </dialog>
 )gum";
 static std::string manual_slot_script(bool campaign) {
@@ -587,8 +591,13 @@ function PortSlotClose(e)
         PortSlotRun()
         return
     end
-    local msg = "LOAD SLOT "..msIndex.."? UNSAVED PROGRESS WILL BE LOST."
-    local verb = "LOAD"
+    if msAction == "load" then
+        gRoot:GetTag("dlg_slot_load"):SetAttribute("label","LOAD SLOT "..msIndex.."? UNSAVED PROGRESS WILL BE LOST.")
+        gMenu:DoAction("dialog(dlg_slot_load, "..msOwner..", PortSlotConfirm)")
+        return
+    end
+    local msg = ""
+    local verb = ""
     if msAction == "save" then
         msAction = "replace"
         msg = "REPLACE THE SAVE IN SLOT "..msIndex.."?"
@@ -596,6 +605,9 @@ function PortSlotClose(e)
     elseif msAction == "delete" then
         msg = "MOVE SLOT "..msIndex.." TO THE RECYCLE BIN?"
         verb = "DELETE"
+    else
+        msIndex = ""
+        return
     end
     gRoot:GetTag("dlg_slot_check"):SetAttribute("label",msg)
     gRoot:GetTag("ms_yes"):SetAttribute("label",verb)

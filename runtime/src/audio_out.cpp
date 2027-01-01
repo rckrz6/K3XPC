@@ -21,6 +21,9 @@
 #pragma comment(lib, "ole32.lib")
 #pragma comment(lib, "avrt.lib")
 void kz_log(const char* fmt, ...);
+#if KZ_GAME == 3 && defined(_WIN32)
+bool manual_restore_cover();
+#endif
 
 static constexpr float M3 = 0.70710678f; // -3 dB, the usual weight of centre and surrounds in a two-channel fold-down
 void mix_down(const float* b, int cc, Downmix dm, int dc, float* o, int n) {
@@ -154,7 +157,17 @@ static void audio_main(std::function<void(float*, double)> render, std::function
             LARGE_INTEGER d; d.QuadPart = -5000; SetWaitableTimer(timer, &d, 0, nullptr, nullptr, FALSE); WaitForSingleObject(timer, 100); if (!dev.padding(pad)) have = false; } // half a millisecond
         std::fill(bus.begin(), bus.end(), 0.0f); render(bus.data(), have ? (double)pad / RATE + dev.latency : 0);
         if (dump) fwrite(bus.data(), 4, bus.size(), dump);
-        if (have && pad + BLOCK <= dev.size) { mix_down(bus.data(), cfg_ch, cfg_dm, dev.ch, out.data(), BLOCK); lim.run(out.data(), BLOCK, dev.ch); have = dev.write(mute ? nullptr : out.data(), BLOCK); }
+        if (have && pad + BLOCK <= dev.size) {
+            mix_down(bus.data(), cfg_ch, cfg_dm, dev.ch, out.data(), BLOCK);
+            lim.run(out.data(), BLOCK, dev.ch);
+            // Keep the mixer and device clock running. Only silence this block
+            // while the manual restore cover is active, including its timeout.
+            bool silent = mute;
+#if KZ_GAME == 3 && defined(_WIN32)
+            silent = silent || manual_restore_cover();
+#endif
+            have = dev.write(silent ? nullptr : out.data(), BLOCK);
+        }
         double p = clock.advance(have ? pad + BLOCK : target, target); st.blocks++;
         st.level = clock.level; st.target = target; st.period_ppm = (p * RATE / BLOCK - 1) * 1e6; st.channels = dev.ch; st.engine_period = dev.period; st.device = have; { std::lock_guard g(stat_lock); stats = st; }
     }
