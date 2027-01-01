@@ -194,12 +194,15 @@ static std::string probe_menu(PPUContext& ctx,const char* op) {
     }
     const auto stage=probe_stage_now();
     // A pause can suspend the level script entirely. Discard only unstarted
-    // hotkey loads here, never a menu request or a routed campaign restore.
+    // hotkey requests here, never a menu request or a routed campaign restore.
     if (!strcmp(op,"visible") || !strcmp(op,"return")) {
         quick_edge.store(0);
-        int expected=quick_load_request;
-        if (manual_probe_request.compare_exchange_strong(expected,0))
-            kz_log("manual saves: quick load cancelled (menu opened)");
+        int expected=manual_probe_request.load();
+        if ((expected==quick_load_request || expected==quick_save_request) &&
+            manual_probe_request.compare_exchange_strong(expected,0)) {
+            if (expected==quick_save_request) rsx::show_manual_notice(12);
+            kz_log("manual saves: quick %s cancelled (menu opened)",expected==quick_save_request ? "save":"load");
+        }
     }
     if (!strcmp(op,"opening") || !strcmp(op,"missing") || !strcmp(op,"titled") ||
         !strcmp(op,"ready") || !strcmp(op,"closed")) {

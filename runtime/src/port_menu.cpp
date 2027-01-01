@@ -467,9 +467,9 @@ static bool manual_probe_enabled() {
 #endif
 }
 static bool manual_probe_installed = false;
-// Keep a hotkey load distinct from a menu load until dispatch. A menu
-// request has to survive unpausing, but a hotkey must not outlive gameplay.
+// Menu requests survive unpausing. Hotkeys require uninterrupted gameplay.
 static constexpr int quick_load_request = 3;
+static constexpr int quick_save_request = 4;
 static std::atomic<int> manual_probe_request{0};
 static std::atomic<u32> manual_probe_world{0};
 static std::atomic<u64> manual_probe_since{0};
@@ -1010,17 +1010,13 @@ static void manual_probe_time(PPUContext& ctx, u8* base) {
             if (op==2 && probe_row(quick_slot)[0]!='V') {
                 kz_log("manual saves: quick load rejected (missing or invalid quicksave)");
                 rsx::show_manual_notice(10);
-            } else if (op==1 && quiet<=1000) {
-                // Never capture a different moment just because the player
-                // pressed Quick Save while the map was still streaming.
-                kz_log("manual saves: quick save rejected (streaming, quiet_ms=%llu)",(unsigned long long)quiet);
-                rsx::show_manual_notice(7);
             } else {
                 manual_selected_slot=quick_slot;
                 manual_probe_world=manual_probe_game();
                 manual_probe_since=GetTickCount64();
                 // Leave gameplay visible until dispatch actually starts.
-                manual_probe_request=op==2 ? quick_load_request : op;
+                if (op==1) rsx::show_manual_notice(11);
+                manual_probe_request=op==2 ? quick_load_request : quick_save_request;
                 kz_log("manual saves: quick %s requested, quiet_ms=%llu",op==1 ? "save":"load",(unsigned long long)quiet);
             }
         } else if (op==2) {
@@ -1064,8 +1060,8 @@ static void manual_probe_time(PPUContext& ctx, u8* base) {
 #endif
     int queued = manual_probe_request.load();
     if (!inside && queued) {
-        const bool quick = queued==quick_load_request;
-        const int requested = quick ? 2 : queued;
+        const bool quick = queued==quick_load_request || queued==quick_save_request;
+        const int requested = quick ? (queued==quick_save_request ? 1 : 2) : queued;
         const bool expired = GetTickCount64() - manual_probe_since.load() > 5000 || manual_probe_world.load() != manual_probe_game();
         const bool playable = !expired && kz3_in_game() && kz3_mouse_for_view() &&
             manual_probe_solo(ctx) && kz3_player() && kz3_soldier();
@@ -1073,10 +1069,10 @@ static void manual_probe_time(PPUContext& ctx, u8* base) {
             if (manual_probe_request.compare_exchange_strong(queued,0)) {
 #ifdef _WIN32
                 if (requested==2) manual_cover_until=0;
-                rsx::show_manual_notice(requested==1 ? 7 : 8);
+                rsx::show_manual_notice(queued==quick_save_request ? 12 : requested==1 ? 7 : 8);
 #endif
                 kz_log("manual saves: %s cancelled (%s) game=%d input=%d player=%d soldier=%d film=%d quiet_ms=%llu stack-empty=%d",
-                    quick ? "quick load" : requested==1 ? "save" : "load", expired ? "timeout or world changed" : "gameplay interrupted",
+                    quick ? (requested==1 ? "quick save" : "quick load") : requested==1 ? "save" : "load", expired ? "timeout or world changed" : "gameplay interrupted",
                     (int)kz3_in_game(), (int)kz3_mouse_for_view(), (int)(kz3_player()!=0), (int)(kz3_soldier()!=0), (int)kz3_film_on(),
                     (unsigned long long)fs_archive_quiet_ms(), (int)(guest_mapped(top) && guest_mapped(bottom) && ld32(P(top)) == ld32(P(bottom))));
             }
@@ -1087,6 +1083,8 @@ static void manual_probe_time(PPUContext& ctx, u8* base) {
             && guest_mapped(top) && guest_mapped(bottom) && ld32(P(top)) == ld32(P(bottom))) {
             if (manual_probe_request.compare_exchange_strong(queued,0)) {
 #ifdef _WIN32
+                if (quick) kz_log("manual saves: quick %s dispatch after %llu ms",requested==1 ? "save":"load",
+                    (unsigned long long)(GetTickCount64()-manual_probe_since.load()));
                 inside=true;
                 auto script=[&](const char* source) {
                     PPUContext c = ctx;
