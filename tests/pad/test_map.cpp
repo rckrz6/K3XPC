@@ -37,6 +37,24 @@ int main() {
     CHECK(pad_button_name(PB_START) == "+" && pad_button_name(PB_SELECT) == "-");
     kind = 5; CHECK(val("JUMP") == "A" && val("FIRE") == "R2");
     kind = 0; CHECK(val("JUMP") == "CROSS");
+    {
+        PadState extra{};
+        extra.extra_button = true;
+        const unsigned before = pad_map_version();
+        pad_row_press(row("JUMP"));
+        CHECK(hidden(extra) && pad_waiting());
+        hidden({});
+        CHECK(hidden(extra) && !pad_waiting());
+        CHECK(pad_rows_changed() && val("JUMP") == "UNSUPPORTED BUTTON");
+        hidden({});
+        Sleep(2050);
+        CHECK(pad_rows_changed() && val("JUMP") == "CROSS" && pad_map_version() == before);
+        pad_row_press(row("JUMP"));
+        hidden({});
+        extra.d2 = 64;
+        CHECK(hidden(extra) && !pad_waiting() && val("JUMP") == "CROSS");
+        hidden({});
+    }
     CHECK(pad_button(30) == PB_L1 && pad_button(31) == PB_R1 && pad_button(76) == PB_START && pad_button(22) == PB_CROSS && pad_button(72) == PB_DOWN);
     { const std::string was = val("FIRE"); pad_row_press(row("FIRE")); hidden({}); hidden(down(PB_START)); CHECK(!pad_waiting() && val("FIRE") == was); hidden({}); pad_row_press(row("FIRE")); pad_wait_cancel(); CHECK(!pad_waiting() && val("FIRE") == was); hidden({}); } // START and a key: no
     // presets

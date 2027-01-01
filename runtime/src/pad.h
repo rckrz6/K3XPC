@@ -10,6 +10,7 @@ struct PadState {
     uint8_t l2 = 0, r2 = 0;
     bool gyro = false; float w[3] = {}, a[3] = {};    // all three axes of a PS4 or PS5 controller's gyroscope and accelerometer, as gyro.h wants them
     uint16_t sx = 512, sy = 399, sz = 512, sg = 512; // accelerometer x/y/z and yaw gyro
+    bool extra_button = false; // Host-only binding feedback, never part of cellPad data.
     bool motion = false;                             // sensors come from real hardware
 };
 

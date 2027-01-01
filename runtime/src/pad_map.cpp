@@ -51,6 +51,8 @@ static std::atomic<bool> on{ false }, changed{ false }; static std::atomic<unsig
 static std::atomic<signed char> now_button[PAD_FN]; static std::atomic<int> now_flags{ 0 }, now_look{ 100 }, now_aim{ 100 }, now_vertical{ 100 }, now_vehicle{ 100 };
 static std::mutex lock; static PadLayout mine, kept[PRESETS]; static bool have = false, full[PRESETS]{}; static int preset = 0; static bool share = false; // under the lock. share: ACTIONS PER BUTTON is SEVERAL
 static std::atomic<int> waiting{ -1 }; static std::atomic<unsigned long long> wait_since{ 0 }; static std::atomic<bool> armed{ false }, swallow{ false };
+static std::atomic<int> warning_row{ -1 };
+static std::atomic<unsigned long long> warning_until{ 0 };
 static int said_row = -1, ask_row = -1; // SAVE or LOAD was just done; SAVE asks before it replaces
 static unsigned long long ms() { return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
 
@@ -61,7 +63,13 @@ static void publish() { // the lock is held
 bool pad_custom() { return on; } int pad_button(int f) { return f >= 0 && f < PAD_FN ? now_button[f].load() : -1; } unsigned pad_map_version() { return version; }
 bool pad_swap() { return now_flags & 1; } bool pad_invert_x() { return now_flags & 2; } bool pad_invert_y() { return now_flags & 4; } bool pad_aim_toggle() { return now_flags & 8; } bool pad_sprint_toggle() { return now_flags & 16; } bool pad_crouch_toggle() { return now_flags & 32; }
 float pad_look_factor(bool aiming, bool up) { return (aiming ? now_aim : now_look) * .005f * (up ? now_vertical * .01f : 1.f); } float pad_vehicle_factor() { return now_vehicle * .01f; }
-bool pad_rows_changed() { return changed.exchange(false); }
+bool pad_rows_changed() {
+    if (warning_row >= 0 && ms() >= warning_until) {
+        warning_row = -1;
+        changed = true;
+    }
+    return changed.exchange(false);
+}
 
 // ---- the file: "custom 1", "preset 2", then a block for the layout in use (0) and for each preset (1..5): "layout 0", "PrimaryFire R1" ..
 static std::filesystem::path file() { return fs_user_root() / "controller.txt"; }
@@ -116,6 +124,7 @@ std::string pad_row_value(int r) {
     if (r == PR_PRESET) return preset == MODERN ? tr("MODERN") : std::to_string(preset + 1) + (full[preset] ? "" : std::string(" (") + tr("EMPTY") + ")"); if (r == PR_LOAD) return said_row == r ? tr("LOADED") : " "; if (r == PR_SAVE) return ask_row == r ? tr("REPLACE?") : said_row == r ? tr("SAVED") : " ";
     if (r <= PR_VEHICLE) return of(mine.*numbers[r - PR_LOOK].at); if (r <= PR_CROUCH) return tr(mine.*flags[r - PR_AIM].at ? "TOGGLE" : "HOLD"); if (r <= PR_SWAP) return tr(mine.*flags[r - PR_AIM].at ? "ON" : "OFF");
     if (r == PR_SHARE) return tr(share ? "SEVERAL" : "ONE");
+    if (warning_row == r && ms() < warning_until) return tr("UNSUPPORTED BUTTON");
     return waiting == r ? std::string(tr("PRESS A BUTTON")) : pad_button_name(row_button(mine, r - PR_BINDS));
 }
 static void done(int row) { said_row = row; ask_row = -1; publish(); save(); } // row: the one that says so
@@ -131,6 +140,7 @@ void pad_row_press(int r) {
     if (r == PR_LOAD) { if (preset == MODERN) { mine = modern(mine); share = true; /* using, reloading and picking up are one button there */ } else if (full[preset]) mine = kept[preset]; else return; kz_log("controller: preset %d loaded", preset + 1); done(r); return; }
     if (r == PR_SAVE) { if (preset == MODERN) return; if (full[preset] && ask_row != r) { ask_row = r; said_row = -1; changed = true; return; } kept[preset] = mine; full[preset] = true; kz_log("controller: preset %d saved", preset + 1); done(r); return; }
     if (r == PR_COPY) { copy_game(); kz_log("controller: the game's controls copied"); done(-1); return; }
+    warning_row = -1;
     said_row = ask_row = -1; armed = false; wait_since = ms(); waiting = r; changed = true;
 }
 float pad_slider(int r) { if (r < PR_LOOK || r > PR_VEHICLE) return 0; std::lock_guard g(lock); auto& n = numbers[r - PR_LOOK]; return on ? (float)(mine.*n.at - n.least) / (n.most - n.least) : 0; }
@@ -141,8 +151,19 @@ bool pad_waiting() { return waiting >= 0; } void pad_wait_cancel() { if (waiting
 void pad_capture(PadState& p) {
     if (waiting < 0 && !swallow) return; const unsigned bits = p.d1 | p.d2 << 8; // select L3 R3 start up right down left, L2 R2 L1 R1 triangle circle cross square
     static const signed char at[16] = { PB_SELECT, PB_L3, PB_R3, PB_START, PB_UP, PB_RIGHT, PB_DOWN, PB_LEFT, PB_L2, PB_R2, PB_L1, PB_R1, PB_TRIANGLE, PB_CIRCLE, PB_CROSS, PB_SQUARE };
-    if (waiting >= 0) { if (!bits) armed = true; if (ms() - wait_since > 6000) pad_wait_cancel(); else if (armed && bits) { int b = 0; while (!(bits >> b & 1)) b++; const int r = waiting.exchange(-1); swallow = true;
+    if (waiting >= 0) { if (!bits && !p.extra_button) armed = true;
+        if (ms() - wait_since > 6000) pad_wait_cancel();
+        else if (armed && !bits && p.extra_button) {
+            const int r = waiting.exchange(-1);
+            if (r >= PR_BINDS && r < PR_COPY) {
+                warning_until = ms() + 2000;
+                warning_row = r;
+                swallow = true;
+                changed = true;
+                kz_log("controller: unsupported extra button, binding unchanged");
+            }
+        } else if (armed && bits) { int b = 0; while (!(bits >> b & 1)) b++; const int r = waiting.exchange(-1); swallow = true;
         if (r >= PR_BINDS && r < PR_COPY && at[b] != PB_START) { std::lock_guard g(lock); bind(mine, r - PR_BINDS, at[b]); kz_log("controller: %s is now on %s", binds[r - PR_BINDS].label, button_id[at[b]]); done(-1); } else changed = true; } }
-    else if (!bits) swallow = false;
+    else if (!bits && !p.extra_button) swallow = false;
     p.d1 = p.d2 = 0; p.l2 = p.r2 = 0; p.lx = p.ly = p.rx = p.ry = 128;
 }

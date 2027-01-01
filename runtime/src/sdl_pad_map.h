@@ -24,6 +24,10 @@ PadState sdl_map_pad(Button b, Axis a) {
     p.lx = stick(SDL_GAMEPAD_AXIS_LEFTX); p.ly = stick(SDL_GAMEPAD_AXIS_LEFTY);
     p.rx = stick(SDL_GAMEPAD_AXIS_RIGHTX); p.ry = stick(SDL_GAMEPAD_AXIS_RIGHTY);
     p.l2 = trigger(SDL_GAMEPAD_AXIS_LEFT_TRIGGER); p.r2 = trigger(SDL_GAMEPAD_AXIS_RIGHT_TRIGGER);
+    // SDL maps the Ultimate 2's additional shoulders and rear buttons to four paddle slots.
+    p.extra_button = b(SDL_GAMEPAD_BUTTON_LEFT_PADDLE1) || b(SDL_GAMEPAD_BUTTON_RIGHT_PADDLE1) ||
+                     b(SDL_GAMEPAD_BUTTON_LEFT_PADDLE2) || b(SDL_GAMEPAD_BUTTON_RIGHT_PADDLE2) ||
+                     b(SDL_GAMEPAD_BUTTON_MISC2) || b(SDL_GAMEPAD_BUTTON_MISC3);
     p.d1 = uint8_t(b(SDL_GAMEPAD_BUTTON_BACK) | b(SDL_GAMEPAD_BUTTON_LEFT_STICK) << 1 |
                    b(SDL_GAMEPAD_BUTTON_RIGHT_STICK) << 2 | b(SDL_GAMEPAD_BUTTON_START) << 3 |
                    b(SDL_GAMEPAD_BUTTON_DPAD_UP) << 4 | b(SDL_GAMEPAD_BUTTON_DPAD_RIGHT) << 5 |

@@ -34,6 +34,15 @@ int main() {
     }
     check(!p.d1 && !p.d2 && p.lx == 128 && p.ly == 128 && p.rx == 128 && p.ry == 128 &&
           !p.l2 && !p.r2 && !p.motion, "neutral axes, buttons, and sensors");
+    for (auto extra : {SDL_GAMEPAD_BUTTON_LEFT_PADDLE1, SDL_GAMEPAD_BUTTON_RIGHT_PADDLE1,
+                       SDL_GAMEPAD_BUTTON_LEFT_PADDLE2, SDL_GAMEPAD_BUTTON_RIGHT_PADDLE2,
+                       SDL_GAMEPAD_BUTTON_MISC2, SDL_GAMEPAD_BUTTON_MISC3}) {
+        buttons[extra] = true;
+        p = read();
+        check(p.extra_button && !p.d1 && !p.d2, "extra input stays outside cellPad");
+        buttons[extra] = false;
+        check(!read().extra_button, "extra released");
+    }
     const SDL_GamepadButton d1[] = {SDL_GAMEPAD_BUTTON_BACK, SDL_GAMEPAD_BUTTON_LEFT_STICK,
         SDL_GAMEPAD_BUTTON_RIGHT_STICK, SDL_GAMEPAD_BUTTON_START, SDL_GAMEPAD_BUTTON_DPAD_UP,
         SDL_GAMEPAD_BUTTON_DPAD_RIGHT, SDL_GAMEPAD_BUTTON_DPAD_DOWN, SDL_GAMEPAD_BUTTON_DPAD_LEFT};

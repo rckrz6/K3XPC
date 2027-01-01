@@ -27,6 +27,10 @@ static void read(Pad& p) {
     if (!SDL_GamepadConnected(p.g)) { p.st = {}; return; }
     SDL_Gamepad* const g = p.g; PadState s; auto b = [&](SDL_GamepadButton k) { return SDL_GetGamepadButton(g, k) ? 1 : 0; }; auto ax = [&](SDL_GamepadAxis a) { return (uint8_t)((SDL_GetGamepadAxis(g, a) + 32768) >> 8); }; auto tr = [&](SDL_GamepadAxis a) { return (uint8_t)std::clamp(SDL_GetGamepadAxis(g, a) / 128, 0, 255); };
     s.lx = ax(SDL_GAMEPAD_AXIS_LEFTX); s.ly = ax(SDL_GAMEPAD_AXIS_LEFTY); s.rx = ax(SDL_GAMEPAD_AXIS_RIGHTX); s.ry = ax(SDL_GAMEPAD_AXIS_RIGHTY); s.l2 = tr(SDL_GAMEPAD_AXIS_LEFT_TRIGGER); s.r2 = tr(SDL_GAMEPAD_AXIS_RIGHT_TRIGGER);
+    // SDL maps the Ultimate 2's additional shoulders and rear buttons to four paddle slots.
+    s.extra_button = b(SDL_GAMEPAD_BUTTON_LEFT_PADDLE1) || b(SDL_GAMEPAD_BUTTON_RIGHT_PADDLE1) ||
+                     b(SDL_GAMEPAD_BUTTON_LEFT_PADDLE2) || b(SDL_GAMEPAD_BUTTON_RIGHT_PADDLE2) ||
+                     b(SDL_GAMEPAD_BUTTON_MISC2) || b(SDL_GAMEPAD_BUTTON_MISC3);
     s.d1 = (uint8_t)(b(SDL_GAMEPAD_BUTTON_BACK) | (p.kind ? b(SDL_GAMEPAD_BUTTON_TOUCHPAD) : 0) | b(SDL_GAMEPAD_BUTTON_LEFT_STICK) << 1 | b(SDL_GAMEPAD_BUTTON_RIGHT_STICK) << 2 | b(SDL_GAMEPAD_BUTTON_START) << 3 | b(SDL_GAMEPAD_BUTTON_DPAD_UP) << 4 | b(SDL_GAMEPAD_BUTTON_DPAD_RIGHT) << 5 | b(SDL_GAMEPAD_BUTTON_DPAD_DOWN) << 6 | b(SDL_GAMEPAD_BUTTON_DPAD_LEFT) << 7);
     s.d2 = (uint8_t)((s.l2 > 30) | (s.r2 > 30) << 1 | b(SDL_GAMEPAD_BUTTON_LEFT_SHOULDER) << 2 | b(SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER) << 3 | b(SDL_GAMEPAD_BUTTON_NORTH) << 4 | b(SDL_GAMEPAD_BUTTON_EAST) << 5 | b(SDL_GAMEPAD_BUTTON_SOUTH) << 6 | b(SDL_GAMEPAD_BUTTON_WEST) << 7);
     float a[3], w[3]; if (SDL_GamepadSensorEnabled(g, SDL_SENSOR_ACCEL) && SDL_GetGamepadSensorData(g, SDL_SENSOR_ACCEL, a, 3)
