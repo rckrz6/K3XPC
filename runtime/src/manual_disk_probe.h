@@ -23,6 +23,8 @@ static std::vector<u8> probe_loaded;
 static std::vector<u8> probe_previous;
 static u32 probe_address, probe_save_queue;
 static u8 probe_save_entry[12];
+static unsigned probe_settle_ticks;
+static u64 probe_settle_start;
 static thread_local u64 probe_enqueued;
 static constexpr int quick_slot = 6;
 static std::filesystem::path probe_path(int index) {
@@ -283,6 +285,11 @@ static std::vector<u8> probe_target;
 static std::atomic<bool> probe_skip_once{false};
 // The main menu is a necessary stop only for an intentional cross-mission
 // load. Never carry a hotkey, in-flight write, or screen cover into a match.
+// CampaignLobby is a front-end page. Its profile and world may still
+// describe the last mission. Never use this check for live slot writes.
+static bool probe_frontend_allowed() {
+    return manual_probe_installed && !in_match && !net_online() && !kz3_split();
+}
 static void manual_leave_play(bool main_menu) {
     manual_gameplay_allowed=false;
     manual_keys_visible=false;
@@ -296,7 +303,7 @@ static void manual_leave_play(bool main_menu) {
     probe_skip_once=false;
     rsx::show_manual_notice(rsx::ClearManualNotices);
     if (main_menu && probe_route.load()==ManualRoute::Returning &&
-        GetTickCount64()<=probe_until.load() && manual_mode()!=ManualMode::Blocked) return;
+        GetTickCount64()<=probe_until.load() && probe_frontend_allowed()) return;
     manual_selected_slot=0;
     manual_cover_until=0;
     probe_route=ManualRoute::Idle;
@@ -366,19 +373,24 @@ static bool probe_begin(int index, ManualRoute stage) {
 // Use the campaign menu to start it, without touching the Continue record.
 static std::string probe_menu(PPUContext& ctx,const char* op) {
     if (!manual_probe_installed) return "0";
-    const auto mode=manual_mode();
+    const bool lobby=*op=='@';
+    if (lobby) ++op;
+    const bool frontend=lobby || !strcmp(op,"lobby") || !strcmp(op,"launch") ||
+        !strcmp(op,"return") || (probe_route.load()==ManualRoute::Armed &&
+        (!strcmp(op,"level") || !strcmp(op,"node") || !strcmp(op,"difficulty") ||
+         !strcmp(op,"started") || !strcmp(op,"failed")));
+    const auto mode=frontend ? (probe_frontend_allowed() ? ManualMode::Transition : ManualMode::Blocked)
+                             : manual_mode();
+    if (!strcmp(op,"lobby"))
+        kz_log("manual saves: campaign load row %s (match %d online %d split %d)",
+            mode==ManualMode::Blocked ? "blocked" : "enabled", (int)in_match.load(),
+            (int)net_online(), (int)kz3_split());
     if (mode==ManualMode::Blocked) {
         manual_leave_play(false);
         return "0";
     }
-    // Only CampaignLobby.gum sends the @ picker commands. It can browse
-    // and launch a campaign, never write, delete or restore a live buffer.
-    const bool lobby=*op=='@';
-    if (lobby) ++op;
-    if (lobby || !strcmp(op,"lobby") || !strcmp(op,"launch")) {
-        if (manual_probe_game()) return "0";
-        if (!strcmp(op,"lobby")) return "1";
-    } else if (mode!=ManualMode::Solo && strcmp(op,"return") && strcmp(op,"early") &&
+    if (!strcmp(op,"lobby")) return "1";
+    if (!frontend && mode!=ManualMode::Solo && strcmp(op,"early") &&
         strcmp(op,"basic") && strcmp(op,"skip") && probe_route.load()!=ManualRoute::Armed) {
         return "0";
     }
@@ -572,6 +584,8 @@ static bool probe_can_restore(u32 manager) {
 static bool probe_prepare_capture(u32 manager) {
     if (!probe_manager_idle(manager)) return false;
     probe_save_queue=0;
+    probe_settle_ticks=0;
+    probe_settle_start=0;
     probe_address=ld32(P(manager+0x34));
     const u32 n=ld32(P(manager+0x38));
     if (!probe_disk_range(probe_address,probe_disk_capacity)) {
@@ -605,31 +619,54 @@ static bool probe_same_save(u32 m) {
         probe_disk_range(probe_save_queue,sizeof probe_save_entry) &&
         !memcmp(P(probe_save_queue),probe_save_entry,sizeof probe_save_entry);
 }
-static void probe_fail_capture() {
+static void probe_fail_capture(const char* reason="manager unavailable") {
     int saving=1;
     if (manual_probe_disk_pending.compare_exchange_strong(saving,0)) {
         rsx::show_manual_notice(rsx::SaveFailed);
-        kz_log("manual saves: no matching native save request or snapshot");
+        kz_log("manual saves: capture stopped: %s (settle ticks %u)",reason,probe_settle_ticks);
     }
 }
+// A verified queue entry can be consumed before serialization finishes.
+// Permit only a few consecutive updates of the same idle manager. Never
+// adopt a second queue entry or wait for a later checkpoint indefinitely.
+static bool probe_settle_expired() {
+    return probe_settle_ticks && (probe_settle_ticks>6 ||
+        GetTickCount64()-probe_settle_start>250);
+}
 static void probe_finish_capture(PPUContext& ctx,u32 world,bool dispatch) {
-    if (!probe_capture_buffer(world)) { probe_fail_capture(); return; }
+    if (manual_probe_disk_pending.load()!=1) return;
+    if (!probe_capture_buffer(world)) { probe_fail_capture("buffer or file activity"); return; }
     const u32 m=world+0x17C, at=probe_address;
-    if (ld32(P(m+8))) {
-        if (dispatch && ld32(P(m+8))==1) {
+    const u32 count=ld32(P(m+8));
+    if (dispatch) kz_log("manual saves: dispatch queue %u state %u",count,ld32(P(m+4)));
+    if (count) {
+        if (probe_settle_ticks || count!=1) { probe_fail_capture("competing queue"); return; }
+        if (dispatch) {
             const u32 queue=ld32(P(m+12));
             if (!probe_disk_range(queue,sizeof probe_save_entry) || ld32(P(queue))>2 || P(queue+4)[0]) {
-                probe_fail_capture(); return;
+                probe_fail_capture("unexpected queue entry"); return;
             }
             probe_save_queue=queue;
             memcpy(probe_save_entry,P(queue),sizeof probe_save_entry);
             ++probe_enqueued;
         }
-        // Another update hook can run before the one that consumes the entry.
-        if (probe_same_save(m) && probe_unmodified(m) && manual_probe_solo(ctx,false)) return;
-        probe_fail_capture(); return;
+        if (!probe_same_save(m)) { probe_fail_capture("queue changed"); return; }
+        if (probe_unmodified(m)) return;
+    } else {
+        if (probe_settle_expired()) { probe_fail_capture("snapshot deadline"); return; }
+        if (!probe_manager_idle(m)) { probe_fail_capture("native reader active"); return; }
+        if (probe_unmodified(m)) {
+            if (dispatch || !probe_save_queue) {
+                probe_fail_capture("no owned request or manager busy"); return;
+            }
+            if (!probe_settle_ticks) {
+                probe_settle_start=GetTickCount64();
+                kz_log("manual saves: native request consumed, awaiting snapshot");
+            }
+            ++probe_settle_ticks;
+            return;
+        }
     }
-    if (probe_unmodified(m)) { probe_fail_capture(); return; }
     const u32 n=ld32(P(m+0x38)), old_n=(u32)probe_previous.size();
     std::vector<u8> data;
     if (probe_matches_checkpoint(P(at),n,probe_previous.data(),old_n)) data.assign(P(at),P(at)+n);
@@ -689,10 +726,22 @@ static void probe_disk_tick(PPUFunc* orig, PPUContext& ctx, u8* base) {
     const u32 before_state = ld32(P(manager + 4));
     if (before_state != last_state) { last_state = before_state; kz_log("manual saves: disk load native state %u", before_state); }
     if (pending==1) {
-        if (!probe_capture_buffer(world) || !probe_same_save(manager) || !probe_unmodified(manager)) {
-            probe_fail_capture();
-            orig(ctx,base);
-            return;
+        if (!probe_capture_buffer(world) || !probe_save_queue || probe_settle_expired()) {
+            probe_fail_capture("pre-update buffer, ownership or deadline");
+            orig(ctx,base); return;
+        }
+        const bool queued=ld32(P(manager+8))!=0;
+        if (queued && (probe_settle_ticks || !probe_same_save(manager))) {
+            probe_fail_capture("pre-update queue changed");
+            orig(ctx,base); return;
+        }
+        if (!probe_unmodified(manager)) {
+            probe_finish_capture(ctx,world,false);
+            orig(ctx,base); return;
+        }
+        if (!queued && !probe_manager_idle(manager)) {
+            probe_fail_capture("native reader active");
+            orig(ctx,base); return;
         }
         nested=true; orig(ctx,base); nested=false;
         probe_finish_capture(ctx,world,false);

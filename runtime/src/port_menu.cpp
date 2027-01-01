@@ -772,7 +772,7 @@ end
 )lua";
     // Both a chosen slot and a pending cross-mission restore launch here.
     const std::string select="<listitem id=\"ltm_select\"";
-    const std::string row="<listitem id=\"ltm_manual_load\" visible=\"false\" label=\"LOAD MANUAL SAVE (BETA)\" onaccept=\"script(campaignscript,PortManualLoad)\"/>"+nl;
+    const std::string row="<listitem id=\"ltm_manual_load\" label=\"LOAD MANUAL SAVE (BETA)\" onaccept=\"script(campaignscript,PortManualLoad)\"/>"+nl;
     const std::string info=R"lua(elseif (selected_item == "ltm_manual_load") then
                 gRoot:GetTag("txt_info_header"):SetValue("MANUAL SAVES (BETA)")
                 gRoot:GetTag("txt_info"):SetValue("Load a solo campaign slot. Continue uses the normal checkpoint. Magazines may refill and bodies may disappear.")
