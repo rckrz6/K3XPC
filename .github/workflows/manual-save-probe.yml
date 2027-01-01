@@ -1,11 +1,11 @@
-name: K3XPC 1.2.4 Manual Saves Beta
+name: K3XPC 1.2.4 combined Windows desktop build
 on:
   push:
-    branches: [personal-1.2.4-manual-save-probe]
+    branches: [personal-1.2.4-combined]
 permissions:
   contents: read
 concurrency:
-  group: personal-1.2.4-manual-save-probe
+  group: personal-1.2.4-combined
   cancel-in-progress: true
 jobs:
   build:
@@ -170,29 +170,26 @@ jobs:
           foreach ($symbol in @('SDL_Init','SDL_Quit','SDL_SetHintWithPriority','SDL_SetGamepadEventsEnabled','SDL_SetJoystickEventsEnabled','SDL_UpdateGamepads','SDL_GetGamepads','SDL_GetRealGamepadTypeForID','SDL_OpenGamepad','SDL_CloseGamepad','SDL_GamepadConnected','SDL_GetGamepadButton','SDL_GetGamepadAxis','SDL_RumbleGamepad','SDL_free','SDL_GetGamepadButtonLabel','SDL_GamepadHasSensor','SDL_SetGamepadSensorEnabled','SDL_GetGamepadSensorData')) {
             if ($exports -notmatch ('(?m)^\s*Name:\s*' + [regex]::Escape($symbol) + '\s*$')) { throw "SDL3 preview missing export $symbol" }
           }
-      - name: Package Windows manual saves beta
+      - name: Package combined Windows desktop build
         shell: pwsh
         run: |
-          $out = 'build/manual-saves-beta'
+          $out = 'build/combined-windows'
           New-Item -ItemType Directory -Path "$out/sdk/lib" -Force | Out-Null
           Copy-Item build/ci/K3XPC.exe,build/ci/SDL3.dll,build/ci/SDL3-LICENSE.txt -Destination $out
           Copy-Item build/ci/K3XPC.lib -Destination "$out/sdk/lib/K3XPC.lib"
           if ((Get-FileHash "$out/SDL3.dll").Hash -ne (Get-FileHash third_party/SDL3/lib/x64/SDL3.dll).Hash) { throw 'SDL runtime mismatch' }
           if ((Get-FileHash "$out/sdk/lib/K3XPC.lib").Hash -ne (Get-FileHash build/ci/K3XPC.lib).Hash) { throw 'Import library mismatch' }
-          Copy-Item tools/package/Start-ManualSavesBeta.ps1 -Destination $out
           Copy-Item docs/MANUAL_SAVES_BETA.md -Destination $out
           $runtime = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes((Resolve-Path "$out/K3XPC.exe").Path))
-          foreach ($label in 'LOAD MANUAL SAVE (BETA)','MANUAL SAVES (BETA)','QUICK SAVE [','QUICK LOAD [') {
+          if ($runtime -match 'KZ_MANUAL_SAVE_PROBE|manual-save-probe-userdata') { throw 'Unexpected test launcher requirement' }
+          foreach ($label in 'LOAD MANUAL SAVE (BETA)','MANUAL SAVES (BETA)','QUICK SAVE [','QUICK LOAD [','manual saves: Beta enabled for solo campaign','ltm_manual_load','ltm_port_manual','Quick load cancelled on death','TRIGGER THRESHOLD','trigger_threshold','SDL3.dll') {
             if (!$runtime.Contains($label)) { throw "Missing menu text in packaged executable - $label" }
           }
-          $errors = $null
-          [void][Management.Automation.Language.Parser]::ParseFile((Resolve-Path "$out/Start-ManualSavesBeta.ps1").Path, [ref]$null, [ref]$errors)
-          if ($errors.Count) { throw $errors[0] }
           Get-ChildItem -Recurse -File $out | Select-Object FullName,Length
-      - name: Upload Windows manual saves beta
+      - name: Upload combined Windows desktop build
         uses: actions/upload-artifact@v4
         with:
-          name: K3XPC-1.2.4-manual-saves-beta
-          path: build/manual-saves-beta/
+          name: K3XPC-1.2.4-combined-windows-x64
+          path: build/combined-windows/
           if-no-files-found: error
           retention-days: 7

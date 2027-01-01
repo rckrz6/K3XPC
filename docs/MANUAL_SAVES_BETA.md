@@ -1,90 +1,104 @@
-# Manual saves (Beta) for K3XPC 1.2.4 on Windows
+# Manual saves for solo campaign (Windows beta)
 
-This Windows build supports solo campaign on BCUS98234 update 1.14. Keep the
-beta in its own folder, separate from your regular installation. Back up the
-profile before testing. A mission change can trigger normal autosaves.
+**Launch K3XPC normally.** Manual saves are enabled automatically on the
+supported Windows build (K3XPC 1.2.4, BCUS98234 update 1.14). No launch flags,
+special profile, script or extra software are needed. The feature is limited
+to offline solo campaign. Co-op, split-screen and multiplayer are excluded.
 
-Run `Start-ManualSavesBeta.ps1` from the extracted folder with PowerShell 7.4
-or later. Use `-GameRoot` to point to an existing built game and `-CheckOnly`
-to check paths without launching. The launcher reuses the existing
-`manual-save-probe-userdata` folder next to the beta executable. Keep that
-folder in place when updating so your slots and key bindings carry over.
+## Quick test
 
-## Menus
+1. Build and launch normally. From the main menu, open **Campaign →
+   Load Manual Save (Beta)** to see the five numbered slots and quicksave.
+2. Start or continue a solo mission and wait until you have control.
+3. Open **Pause → Manual Saves (Beta)**, save in a free slot, move away
+   and load it. Check your position and objectives.
+4. Restart the game and load the slot from Campaign. **Continue** and
+   **Restart Last Checkpoint** still use the game's own checkpoint.
 
-- Campaign > Load Manual Save (Beta) starts an offline campaign load.
-  The saved start point must be available in solo Mission Select.
-- Pause in solo campaign and choose Manual Saves (Beta) to save, load or delete. The five slots appear
-  in the game menu. Successful writes show the slot number for two seconds.
-  Overwrite and delete require confirmation. Back cancels.
-- Continue and Restart Last Checkpoint still use the game's checkpoint.
-  The separate files are manual_saves/campaign-1.kzs through campaign-5.kzs.
-  Loading from the pause menu asks before discarding unsaved progress.
+**When can I save?** You can usually save as soon as you gain control in
+a solo mission. If the game set a checkpoint during loading, you don't
+need to reach another one. If saving is unavailable, wait for the scripted
+scene or autosave to finish and try again. Manual saves and quicksaves
+preserve the game's normal checkpoint.
 
-## Quick Save and Quick Load
+Manual slots live in the active profile's `manual_saves` folder, normally
+`userdata/manual_saves`. The game can still write a normal autosave when
+a mission changes. Use a test profile or keep a backup of your progress.
 
-- F5 replaces only manual_saves/quicksave.kzs. While Saving... is visible,
-  the game may still be waiting for a safe moment. It captures your position
-  when the save runs. Wait for Quick save complete before leaving.
-- F8 requests a load without asking for confirmation. Unsaved progress will be lost.
-  Both hotkeys wait up to five seconds for background loading and
-  checkpoint activity to settle. While Quick load queued... is visible,
-  you can still take damage. Repeated presses do not queue extra loads.
-  Pausing, dying or leaving solo play cancels the pending request.
-  After respawning, press Quick Load again once you have control.
-  Switching missions still requires the saved section in Mission Select.
-- Bind both actions in PC Settings > Mouse and Keyboard. Manual Saves shows
-  the current keys. A conflicting existing binding leaves the new action unbound.
-- Use these keys during ordinary solo campaign gameplay. They do not work in
-  menus, co-op, movies or restricted scenes. The load menus also list the
-  quicksave so you can resume from Campaign after restarting the game.
+## Controls
 
-## What the game can restore
+| Action | How to use it |
+| --- | --- |
+| Save, load or delete | Pause solo campaign and choose **Manual Saves (Beta)**. Overwrite and delete require confirmation. Back cancels. |
+| Load after restarting | Choose **Campaign → Load Manual Save (Beta)**. The list includes the quicksave. |
+| Quick Save | **F5** replaces the quicksave only. Wait for **Quick save complete** before exiting. |
+| Quick Load | **F8** loads the quicksave without confirmation. Unsaved progress will be lost. |
+| Change keys | Use **PC Settings → Mouse and Keyboard**. The menu shows the current bindings. If a default key was already in use, check for an unbound action. |
 
-Manual saves use the game's campaign snapshot. The engine rebuilds the world
-from that snapshot and can reset some temporary details.
+The files live under `manual_saves/` as
+`campaign-1.kzs` through `campaign-5.kzs` and `quicksave.kzs`.
 
-- In same-section tests, position, overall ammo, grenades and enemy kills
-  persisted. The game can refill a magazine when rebuilding a weapon.
-  This version leaves that behavior alone. It never forces weapon counters.
-- Bodies can disappear even when the enemies stay dead. The native restore
-  does not reliably recreate temporary objects. Health follows the game's
-  normal regeneration and restore behavior.
-- Solo only. A single player's snapshot does not cover synchronized players
-  or network state. Some restricted states disable the rows. Avoid vehicles,
-  scripted interactions, films, death and transitions. The game needs a
-  controllable player and an idle save manager. A request can time out.
-- Cross-mission loading is experimental. Continue can launch an unrelated
-  checkpoint in the same mission, so the loader uses Mission Select and
-  checks the start point before launch. It waits up to two minutes for
-  playable conditions. Pause and choose Cancel Manual Load to stop waiting.
-  This leaves you in the loaded mission. Reopen pause to see the normal
-  options. A section or difficulty mismatch stops the restore to avoid
-  mixing mission scripts. See probe-stderr.log for transition details.
-- Slots without a difficulty can only be restored from the same section.
-  Resave to another slot on the desired difficulty to enable mission loading.
-  V2 and V3 files are checked before loading. V3 magazine records are ignored.
-  Use only your own saves. Checksums help detect accidental file damage.
+Use the hotkeys during ordinary gameplay. Menus, movies, death and some
+scripted sequences can block requests. Avoid saving during vehicle sequences
+or transitions. An accepted hotkey request can wait up to five seconds for
+loading and checkpoint activity to settle. The save captures the moment
+it runs. You can still take damage while a quickload is queued. Repeated
+presses do not stack. Pausing, dying or leaving solo play can cancel a
+pending request. After respawning, press Quick Load again once in control.
 
-## Loading movies
+## What to expect after loading
 
-Manual mission launches request a movie stop when the loading page opens.
-The script opens the native BasicLoading page directly while the level loads,
-even if stopping the movie does not trigger the usual movie-end callback.
-If playback continues, the normal skip is requested when loading finishes.
-Audio output stays enabled. A loading screen covers manual restores even when no
-movie plays. The mission transition times out after two minutes and the
-native restore has a separate 15-second limit. During the loading screen,
-gameplay input is suppressed. Start or the pause key can still bring up the
-pause menu. Separate story movies and ordinary Continue are unchanged.
+The game reconstructs the world from its native campaign snapshot. In testing,
+position, overall ammo, grenade counts and enemy kills persisted. Some
+temporary details can change during reconstruction.
 
-## Test checklist
+- **Rounds in the magazine.** A partially used magazine can come back full.
+  The beta leaves the weapon's own restore behavior in place. It does not
+  force individual weapon counters.
+- **Enemy bodies.** Enemies killed before saving stayed dead in testing,
+  but their bodies could disappear. The native restore does not reliably
+  recreate temporary objects.
+- **Health.** The game handles health and regeneration normally.
 
-1. From Campaign load a slot with a recorded difficulty. Older slots marked
-   "Unknown" lack the difficulty required to launch a mission.
-2. From another mission load the same slot. Verify the position and objectives.
-3. Check that Restart Last Checkpoint and Continue still use normal checkpoints.
-4. Cancel an overwrite, restart and verify both slots. Delete only a spare.
-5. Rebind Quick Save and Quick Load. Check the menu hints and load a quicksave
-   from a different mission. Verify that the regular slots remain intact.
-6. Check that the hotkeys stay inactive during films, menus and co-op.
+Exact magazine contents and body persistence are possible follow-ups.
+Neither issue blocked campaign progress in the sections tested.
+
+## How loading works
+
+A same-section restore uses the game's native checkpoint reader. It supplies
+the selected snapshot for the read, then restores the previous buffer when
+the same world and allocation are still valid. If the snapshot and live
+checkpoint are incompatible at the final read, the game may fall back to
+its own checkpoint.
+
+**Cross-mission loading is experimental.** Continue can lead to a different
+checkpoint, so the beta first starts the saved section through Mission Select.
+The start point must be available in this profile. The beta checks the
+section and difficulty again before handing the snapshot to the game. A
+mismatch stops the manual restore. Each manual save and quicksave records
+the difficulty you were playing on.
+
+A loading screen covers the transition and blocks gameplay input. The beta
+requests a skip for the mission intro as loading permits. Normal story
+movies and audio settings are unchanged. A mission transition can wait up
+to two minutes and the native restore has a separate 15-second timeout.
+Pause and choose **Cancel Manual Load** to stop waiting. This leaves you
+in the mission that has loaded. Reopen pause for the normal options.
+
+The reader checks file size, format, title ID, context, snapshot structure
+and checksum. It accepts V2 and V3 slots and ignores the old V3 magazine
+extension. Use your own saves. The checksum detects accidental damage and
+does not establish where a file came from.
+
+## Review checklist
+
+- Save in two different slots. Cancel an overwrite and a deletion, then
+  restart the game and confirm the original slots still load.
+- Load a different mission and difficulty. Verify the location, objectives
+  and difficulty. Check that Continue and Restart still use native checkpoints.
+- Rebind Quick Save and Quick Load. Check both menu hints and actual keys.
+  Try repeated loads during a transition and a queued load interrupted by death.
+- Check that co-op, movies and restricted states prevent manual saves.
+- For unexpected behavior, include the section, difficulty, action and
+  relevant `manual saves:` lines from `userdata/k3xpc.log` on a normal launch.
+  Copy those lines before the next launch.

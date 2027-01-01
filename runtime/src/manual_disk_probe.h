@@ -148,7 +148,7 @@ static u8 probe_active_difficulty() {
     const u32 mode=ld32(P(settings+12));
     return mode<4 ? static_cast<u8>(mode+1) : 0;
 }
-// Only the isolated Windows profile can arm this one-shot offline launch.
+// One offline campaign launch at a time, using the active profile.
 enum class ManualRoute { Idle, Returning, Lobby, Armed, Waiting };
 static std::atomic<ManualRoute> probe_route{ManualRoute::Idle};
 static std::atomic<u64> probe_until{0};

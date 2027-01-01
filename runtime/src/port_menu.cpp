@@ -451,24 +451,6 @@ static bool k3_quit(std::string& s, const char* script, const char* cls, const s
     return replace_once(s, after, after + k3_quit_items(script, cls)) && (s.find(k3_ask) != s.npos || replace_once(s, data, "\t" + k3_ask + nl + data))
         && replace_once(s, on, k3_lang_function() + k3_quit_script(script) + on + "PortShow(\"ltm_port_quit\", PortLang())" + nl);
 }
-// The beta uses the existing isolated profile so earlier manual slots stay available.
-// A mission transition may create a normal checkpoint in this profile.
-static bool manual_probe_enabled() {
-#ifdef _WIN32
-    static const bool enabled = [] {
-        const char* e = getenv("KZ_MANUAL_SAVE_PROBE");
-        if (KZ_GAME != 3 || !e || strcmp(e, "1")) return false;
-        std::error_code ec;
-        const auto actual = std::filesystem::weakly_canonical(fs_user_root(), ec);
-        if (ec) return false;
-        const auto expected = std::filesystem::weakly_canonical(game_install_root() / "manual-save-probe-userdata", ec);
-        return !ec && actual == expected && actual.filename() == "manual-save-probe-userdata";
-    }();
-    return enabled;
-#else
-    return false;
-#endif
-}
 // Menu requests survive unpausing. Hotkeys require uninterrupted gameplay.
 static constexpr int quick_load_request = 3;
 static constexpr int quick_save_request = 4;
@@ -1192,8 +1174,8 @@ static void manual_probe_time(PPUContext& ctx, u8* base) {
     }
     manual_probe_time_orig(ctx, base);
 }
+#ifdef _WIN32
 static void manual_probe_init() {
-    if (!manual_probe_enabled()) return;
     // Check the method registrations, not just a version name. Never install on an unknown EBOOT.
     if (ld32(P(0x142B9D0 + 12)) != 0x1389B00 || ld32(P(0x1389B00)) != 0x869624 ||
         ld32(P(0x142BA00 + 12)) != 0x1389B10 || ld32(P(0x1389B10)) != 0x869688 ||
@@ -1205,13 +1187,12 @@ static void manual_probe_init() {
             kz_log("manual saves: missing scripting function"); return;
         }
     }
-#ifdef _WIN32
     if (!probe_disk_init()) { kz_log("manual saves: disk loading unavailable for this executable"); return; }
-#endif
     PPUFunc*& f = kz_func_table[(0x873280 - kz_text_begin) / 4];
     manual_probe_time_orig = f; f = manual_probe_time; manual_probe_installed = true;
-    kz_log("manual saves: Beta enabled for isolated profile");
+    kz_log("manual saves: Beta enabled for solo campaign");
 }
+#endif
 #endif
 #ifndef K3XPC_GUI // not in the package's exe
 // Tests only, KZ_LUA_LIVE=FILE: a line of script put into FILE runs inside the level's script (which asks GetGameTime every update), and the log gets what it returns. build/lua.py.
@@ -1241,7 +1222,7 @@ void port_menu_init() {
 #ifndef K3XPC_GUI
     if (getenv("KZ_LUA_LIVE")) { PPUFunc*& f = kz_func_table[(0x873280 - kz_text_begin) / 4]; game_time_orig = f; f = game_time; }
 #endif
-#if KZ_GAME == 3
+#if KZ_GAME == 3 && defined(_WIN32)
     manual_probe_init();
 #endif
     port_menu_overlay(fs_disc_root() / "PS3_GAME" / "USRDIR" / "data_ps3.psarc"); // now: the patches it takes over are hidden before the game lists them

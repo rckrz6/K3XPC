@@ -121,10 +121,9 @@ static bool paint_toast(const TrophyNotice& n, float u, Picture& out) { // the s
 #endif
 static void toast_painter() { // asleep until a trophy is completed
     SetThreadDescription(GetCurrentThread(), L"trophy pop-ups"); SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
-#ifdef _WIN32
-    // Keep DirectWrite on the painter thread. No text layout during a save.
-    const char* probe = getenv("KZ_MANUAL_SAVE_PROBE");
-    if (probe && !strcmp(probe,"1")) {
+#if KZ_GAME == 3 && defined(_WIN32)
+    // Prepare notifications independently of the game thread and menu startup order.
+    {
         while (!lines()) Sleep(200);
         const float scale = std::max(lines(),360u) / 1080.f;
         for (int i=0; i<save_notice_count; ++i) {
