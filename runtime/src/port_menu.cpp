@@ -525,18 +525,39 @@ static bool k3_campaign_pause(std::string& s) { // The game quits when its fade 
         && replace_once(s, "oncancel=\"quit()\"", "oncancel=\"script(optionsscript, BackToGame)\"") && replace_once(s, "function BackToGame()" + nl, "function BackToGame()" + nl + "if (gCheckForFadeComplete) then" + nl + "return" + nl + "end" + nl))) return false;
     if (!manual_probe_enabled()) return true;
     const std::string on = "\t\tfunction OnPageOn()" + nl;
-    std::string items, actions, init;
-    for (std::string op : {"save","load","delete"}) {
-        const std::string label=op=="save" ? "SAVE GAME" : op=="load" ? "LOAD MANUAL SAVE" : "DELETE MANUAL SAVE";
-        items+="<listitem class=\"campoptions\" id=\"ltm_port_"+op+"\" label=\""+label+" (ALPHA)\" visible=\"false\" onaccept=\"script(optionsscript, Port_"+op+")\"/>"+nl;
-        actions+="function Port_"+op+"()"+nl+"if ceTrace(\"PORTj"+op+"\") == \"1\" then BackToGame() end"+nl+"end"+nl;
-        const std::string tag="gRoot:GetTag(\"ltm_port_"+op+"\")";
-        init+=tag+":SetVisible(ceTrace(\"PORTjvisible\") == \"1\")"+nl+tag+":SetEnabled(ceTrace(\"PORTjallowed\") == \"1\")"+nl;
-    }
-    items+="<listitem class=\"campoptions\" id=\"ltm_port_cancel\" label=\"CANCEL MANUAL LOAD (ALPHA)\" visible=\"false\" onaccept=\"script(optionsscript, PortCancelLoad)\"/>"+nl;
-    actions+="function PortCancelLoad()"+nl+"ceTrace(\"PORTjcancel\")"+nl+"BackToGame()"+nl+"end"+nl;
-    init+="gRoot:GetTag(\"ltm_port_cancel\"):SetVisible(ceTrace(\"PORTjwaiting\") == \"1\")"+nl;
-    const bool added=replace_once(s,quit,items+quit) && replace_once(s,on,actions+on+init);
+    const std::string items=R"gum(<listitem class="campoptions" id="ltm_port_manual" label="MANUAL SAVES (ALPHA)" visible="false" onaccept="script(optionsscript, PortManual)"/>
+<listitem class="campoptions" id="ltm_port_cancel" label="CANCEL MANUAL LOAD" visible="false" onaccept="script(optionsscript, PortCancelLoad)"/>
+)gum";
+    const std::string dialog=R"gum(<dialog id="dlg_port_manual" label="MANUAL SAVES (ALPHA)" default-focus="manual_save" cancelable="true">
+    <dialogoption id="manual_save" label="SAVE GAME" value="save"/>
+    <dialogoption id="manual_load" label="LOAD GAME" value="load"/>
+    <dialogoption id="manual_delete" label="DELETE SAVE" value="delete"/>
+    <dialogoption id="manual_back" label="@key{menu_legend_back}" value="back"/>
+</dialog>
+)gum";
+    const std::string actions=R"lua(function PortManual()
+    gMenu:DoAction("dialog(dlg_port_manual, optionsscript, PortManualClose)")
+end
+function PortManualClose(e)
+    e:SetHandled(true)
+    local op = e:GetSender():GetValue()
+    if op == "save" or op == "load" or op == "delete" then
+        if ceTrace("PORTj"..op) == "1" then BackToGame() end
+    end
+end
+function PortCancelLoad()
+    ceTrace("PORTjcancel")
+    BackToGame()
+end
+)lua";
+    const std::string init=R"lua(local visible = ceTrace("PORTjvisible") == "1"
+local waiting = ceTrace("PORTjwaiting") == "1"
+gRoot:GetTag("ltm_port_manual"):SetVisible(visible and not waiting)
+gRoot:GetTag("ltm_port_manual"):SetEnabled(ceTrace("PORTjallowed") == "1")
+gRoot:GetTag("ltm_port_cancel"):SetVisible(visible and waiting)
+)lua";
+    const bool added=replace_once(s,quit,items+quit) && replace_once(s,on,actions+on+init)
+        && replace_once(s,k3_ask,dialog+k3_ask);
     kz_log("manual save probe: campaign pause page %s", added ? "patched" : "not patched");
     return added;
 }
@@ -602,7 +623,8 @@ static bool k3_main(std::string& s) { // the main menu: PC SETTINGS and TROPHIES
     if (manual_probe_enabled()) {
         const std::string enter="gMenu:DoAction(\"open(file:///campaign/campaignlobby.gum)\")";
         const std::string tail="gRoot:GetTag(\"dopt_control_ok_mc\"):SetEnabled(false)"+nl+"\t\t\tend"+nl;
-        if (!replace_once(s, opt, "<listitem label=\"LOAD MANUAL SAVE (ALPHA)\" onaccept=\"script(mainmenuscript,PortManualLoad)\"/>"+nl+opt) ||
+        const std::string campaign="<listitem label=\"@key{menu_campaign}\" onaccept=\"script(mainmenuscript, LoadCampaign)\"/>"+nl;
+        if (!replace_once(s,campaign,campaign+"<listitem label=\"LOAD MANUAL SAVE (ALPHA)\" onaccept=\"script(mainmenuscript,PortManualLoad)\"/>"+nl) ||
             !replace_once(s, "function LoadCampaign()", "function PortManualLoad()"+nl+
                 "if ceTrace(\"PORTjmain\") == \"1\" then "+enter+" end"+nl+"end"+nl+"function LoadCampaign()") ||
             s.find(tail)==s.npos) return false;
@@ -610,9 +632,21 @@ static bool k3_main(std::string& s) { // the main menu: PC SETTINGS and TROPHIES
         if (pos==s.npos || pos>=s.find("function Login(event)")) return false;
         s.insert(pos+tail.size(),"if ceTrace(\"PORTjreturn\") == \"1\" then "+enter+" end"+nl);
     }
-    return replace_once(s, opt, opt + k3_items("ltm_port_pc", "PC SETTINGS", (std::string("open(") + k3_pc_page + ")").c_str(), "") + k3_items("ltm_port_tro", "TROPHIES", (std::string("open(") + k3_tro_page + ")").c_str(), ""))
+    const bool patched=replace_once(s, opt, opt + k3_items("ltm_port_pc", "PC SETTINGS", (std::string("open(") + k3_pc_page + ")").c_str(), "") + k3_items("ltm_port_tro", "TROPHIES", (std::string("open(") + k3_tro_page + ")").c_str(), ""))
         && k3_quit(s, "mainmenuscript", "", "<listitem label=\"@key{menu_credits}\" onaccept=\"open(file:///campaign/endcreditsmain.gum)\"/>" + nl, "\t<data id=\"login\" src=\"object://login\" ondatachanged=\"script(mainmenuscript, LoginCallback)\"/>" + nl)
         && replace_once(s, "\t\tfunction OnPageOn()" + nl, "\t\tfunction OnPageOn()" + nl + "ceTrace(\"PORTm0\")" + nl + "PortShow(\"ltm_port_pc\", PortLang())" + nl + "PortShow(\"ltm_port_tro\", PortLang())" + nl);
+    if (!patched || !manual_probe_enabled()) return patched;
+    // Fit ten rows in the existing safe area. Leave other lists and dialogs alone.
+    const std::string list="<list id=\"lst_menu\" height=\"440\">";
+    if (!replace_once(s,"<list id=\"lst_menu\">",list)) return false;
+    const auto start=s.find(list), end=s.find("</list>",start);
+    if (end==s.npos) return false;
+    std::string rows=s.substr(start,end-start);
+    const std::string height="height=\"40\" ";
+    for (auto i=rows.find("<listitem "); i!=rows.npos; i=rows.find("<listitem ",i+10+height.size()))
+        rows.insert(i+10,height);
+    s.replace(start,end-start,rows);
+    return true;
 }
 static bool k3_pause(std::string& s) { // OPTIONS of the pause menu: PC SETTINGS last
     const std::string last = "label=\"@key{menu_controller_move}\" onaccept=\"open(file:///common/movesettings.gum)\" enabled=\"@data{settings:controller/show_move_settings/text()}\" />" + nl;

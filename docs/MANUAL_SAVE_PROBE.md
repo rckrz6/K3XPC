@@ -8,7 +8,7 @@ trigger normal autosaves. Keep your regular playthrough separate.
 
 - Main menu > Load Manual Save (Alpha) starts an offline campaign load.
   The saved start point must be available in solo Mission Select.
-- Pause in solo campaign to save, load or delete. The five slots appear
+- Pause in solo campaign and choose Manual Saves (Alpha) to save, load or delete. The five slots appear
   in a Windows picker. Wait for gameplay to resume, then reopen the picker
   and verify the timestamp before quitting.
 - Continue and Restart Last Checkpoint still use the game's checkpoint.
