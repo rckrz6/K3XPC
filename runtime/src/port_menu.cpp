@@ -991,7 +991,7 @@ static void hook_trace(u32 entry, u32 name, u32 stub) { // entry: {name, descrip
 }
 #if KZ_GAME == 3
 #ifdef _WIN32
-namespace rsx { void show_manual_notice(int slot); }
+#include "manual_notice.h"
 #include "manual_disk_probe.h"
 #endif
 // Use only the two fixed calls, on the level scripting thread, not the pause-menu Lua state.
@@ -1004,7 +1004,7 @@ static void manual_probe_time(PPUContext& ctx, u8* base) {
         const int expired=manual_probe_disk_pending.exchange(0);
 #ifdef _WIN32
         manual_cover_until=0;
-        if (expired) rsx::show_manual_notice(expired==1 ? 7 : 8);
+        if (expired) rsx::show_manual_notice(expired==1 ? rsx::SaveFailed : rsx::LoadCancelled);
 #endif
         kz_log("manual saves: operation %d expired or changed world",expired);
     }
@@ -1025,13 +1025,13 @@ static void manual_probe_time(PPUContext& ctx, u8* base) {
             const u64 quiet=fs_archive_quiet_ms();
             if (op==2 && probe_row(quick_slot)[0]!='V') {
                 kz_log("manual saves: quick load rejected (missing or invalid quicksave)");
-                rsx::show_manual_notice(10);
+                rsx::show_manual_notice(rsx::NoQuickSave);
             } else {
                 manual_selected_slot=quick_slot;
                 manual_probe_world=manual_probe_game();
                 manual_probe_since=GetTickCount64();
                 // Leave gameplay visible until dispatch actually starts.
-                if (op==1) rsx::show_manual_notice(11);
+                rsx::show_manual_notice(op==1 ? rsx::SavingGame : rsx::QuickLoadQueued);
                 manual_probe_request=op==2 ? quick_load_request : quick_save_request;
                 kz_log("manual saves: quick %s requested, quiet_ms=%llu",op==1 ? "save":"load",(unsigned long long)quiet);
             }
@@ -1078,17 +1078,25 @@ static void manual_probe_time(PPUContext& ctx, u8* base) {
     if (!inside && queued) {
         const bool quick = queued==quick_load_request || queued==quick_save_request;
         const int requested = quick ? (queued==quick_save_request ? 1 : 2) : queued;
-        const bool expired = GetTickCount64() - manual_probe_since.load() > 5000 || manual_probe_world.load() != manual_probe_game();
+        const bool changed_world = manual_probe_world.load() != manual_probe_game();
+        const bool expired = changed_world || GetTickCount64() - manual_probe_since.load() > 5000;
         const bool playable = !expired && kz3_in_game() && kz3_mouse_for_view() &&
             manual_probe_solo(ctx) && manual_player_ready();
         if (expired || (quick && !playable)) {
             if (manual_probe_request.compare_exchange_strong(queued,0)) {
+                const bool death = quick && !expired && kz3_death_camera();
+                const char* reason = changed_world ? "world changed" : expired ? "timeout" :
+                    death ? "death camera" : "gameplay interrupted";
 #ifdef _WIN32
                 if (requested==2) manual_cover_until=0;
-                rsx::show_manual_notice(queued==quick_save_request ? 12 : requested==1 ? 7 : 8);
+                if (queued==quick_load_request)
+                    rsx::show_manual_notice(death ? rsx::QuickLoadDeath : expired && !changed_world ?
+                        rsx::QuickLoadTimeout : rsx::QuickLoadCancelled);
+                else rsx::show_manual_notice(queued==quick_save_request ? rsx::QuickSaveCancelled :
+                    requested==1 ? rsx::SaveFailed : rsx::LoadCancelled);
 #endif
                 kz_log("manual saves: %s cancelled (%s) game=%d input=%d player=%d soldier=%d film=%d quiet_ms=%llu stack-empty=%d",
-                    quick ? (requested==1 ? "quick save" : "quick load") : requested==1 ? "save" : "load", expired ? "timeout or world changed" : "gameplay interrupted",
+                    quick ? (requested==1 ? "quick save" : "quick load") : requested==1 ? "save" : "load", reason,
                     (int)kz3_in_game(), (int)kz3_mouse_for_view(), (int)(kz3_player()!=0), (int)(kz3_soldier()!=0), (int)kz3_film_on(),
                     (unsigned long long)fs_archive_quiet_ms(), (int)(guest_mapped(top) && guest_mapped(bottom) && ld32(P(top)) == ld32(P(bottom))));
             }
@@ -1099,6 +1107,7 @@ static void manual_probe_time(PPUContext& ctx, u8* base) {
             && guest_mapped(top) && guest_mapped(bottom) && ld32(P(top)) == ld32(P(bottom))) {
             if (manual_probe_request.compare_exchange_strong(queued,0)) {
 #ifdef _WIN32
+                if (requested==2) rsx::show_manual_notice(rsx::ClearLoadNotice);
                 if (quick) kz_log("manual saves: quick %s dispatch after %llu ms",requested==1 ? "save":"load",
                     (unsigned long long)(GetTickCount64()-manual_probe_since.load()));
                 inside=true;
@@ -1132,32 +1141,32 @@ static void manual_probe_time(PPUContext& ctx, u8* base) {
                     kz_log("manual saves: current level and section %.160s",context.c_str());
                     if (!probe_context_ok(context)) {
                         kz_log("manual saves: unavailable section identifier");
-                        rsx::show_manual_notice(requested==1 ? 7 : 8);
+                        rsx::show_manual_notice(requested==1 ? rsx::SaveFailed : rsx::LoadCancelled);
                     } else if (!difficulty) {
                         kz_log("manual saves: active difficulty is unavailable");
-                        rsx::show_manual_notice(requested==1 ? 7 : 8);
+                        rsx::show_manual_notice(requested==1 ? rsx::SaveFailed : rsx::LoadCancelled);
                     } else if (requested==1 && !probe_prepare_capture(manager)) {
                         kz_log("manual saves: no valid checkpoint to preserve");
-                        rsx::show_manual_notice(requested==1 ? 7 : 8);
+                        rsx::show_manual_notice(requested==1 ? rsx::SaveFailed : rsx::LoadCancelled);
                     } else if (requested==2 && (!probe_disk_read(index,probe_loaded,saved) || (arriving && probe_loaded!=probe_target))) {
-                        rsx::show_manual_notice(requested==1 ? 7 : 8);
+                        rsx::show_manual_notice(requested==1 ? rsx::SaveFailed : rsx::LoadCancelled);
                     } else if (requested==2 && (saved!=context || (probe_loaded[61] && probe_loaded[61]!=difficulty))) {
                         kz_log("manual saves: slot needs %.128s difficulty code %u",saved.c_str(),(unsigned)probe_loaded[61]);
                         // The slot dialog confirmed leaving gameplay, or the
                         // player explicitly requested a quick load.
                         if (arriving || !probe_begin(index,ManualRoute::Returning)) {
-                            rsx::show_manual_notice(8);
+                            rsx::show_manual_notice(rsx::LoadCancelled);
                         } else {
                             manual_cover_until=probe_until.load();
                             if (script("gGame:QuitGame(); return 'queued'")!="queued") {
                                 manual_cover_until=0;
                                 probe_route=ManualRoute::Idle;
-                                rsx::show_manual_notice(8);
+                                rsx::show_manual_notice(rsx::LoadCancelled);
                             }
                         }
                     } else if (requested==2 && !probe_can_restore(manager)) {
                         kz_log("manual saves: active checkpoint incompatible with slot %d",index);
-                        rsx::show_manual_notice(requested==1 ? 7 : 8);
+                        rsx::show_manual_notice(requested==1 ? rsx::SaveFailed : rsx::LoadCancelled);
                     } else {
                         probe_difficulty_code=difficulty;
                         probe_context=context; probe_index=index;
@@ -1168,11 +1177,11 @@ static void manual_probe_time(PPUContext& ctx, u8* base) {
                         manual_probe_since=GetTickCount64(); manual_probe_disk_pending=requested;
                         const auto result=script(requested==1 ? "gGame:CreateSaveGame(); return 'queued'" :
                             "gGame:LoadSaveGame(); return 'queued'");
-                        if (result!="queued") { manual_probe_disk_pending=0; rsx::show_manual_notice(requested==1 ? 7 : 8); kz_log("manual saves: script failed %.160s",result.c_str()); }
+                        if (result!="queued") { manual_probe_disk_pending=0; rsx::show_manual_notice(requested==1 ? rsx::SaveFailed : rsx::LoadCancelled); kz_log("manual saves: script failed %.160s",result.c_str()); }
                     }
                 } else {
                     kz_log("manual saves: native save manager busy");
-                    rsx::show_manual_notice(requested==1 ? 7 : 8);
+                    rsx::show_manual_notice(requested==1 ? rsx::SaveFailed : rsx::LoadCancelled);
                 }
                 if (requested==2 && !manual_probe_disk_pending.load() && probe_route.load()==ManualRoute::Idle)
                     manual_cover_until=0;

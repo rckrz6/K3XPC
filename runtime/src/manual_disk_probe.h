@@ -166,7 +166,7 @@ static ManualRoute probe_stage_now() {
         {
             manual_cover_until=0;
             probe_skip_once=false;
-            rsx::show_manual_notice(8);
+            rsx::show_manual_notice(rsx::LoadCancelled);
             kz_log("manual saves: cancelled expired campaign transition");
         }
     return probe_route.load();
@@ -178,10 +178,11 @@ static bool probe_launch_ok(const std::vector<u8>& d) {
 static bool probe_begin(int index, ManualRoute stage) {
     std::string context;
     if (!probe_disk_read(index,probe_target,context) || !probe_launch_ok(probe_target)) {
-        rsx::show_manual_notice(8);
+        rsx::show_manual_notice(rsx::LoadCancelled);
         return false;
     }
     manual_selected_slot=index;
+    rsx::show_manual_notice(rsx::ClearLoadNotice);
     probe_stage(stage,30000);
     kz_log("manual saves: routing to %s difficulty %u",context.c_str(),(unsigned)probe_target[61]);
     return true;
@@ -203,7 +204,7 @@ static std::string probe_menu(PPUContext& ctx,const char* op) {
         int expected=manual_probe_request.load();
         if ((expected==quick_load_request || expected==quick_save_request) &&
             manual_probe_request.compare_exchange_strong(expected,0)) {
-            if (expected==quick_save_request) rsx::show_manual_notice(12);
+            rsx::show_manual_notice(expected==quick_save_request ? rsx::QuickSaveCancelled : rsx::QuickLoadCancelled);
             kz_log("manual saves: quick %s cancelled (menu opened)",expected==quick_save_request ? "save":"load");
         }
     }
@@ -273,7 +274,7 @@ static std::string probe_menu(PPUContext& ctx,const char* op) {
             manual_cover_until=0;
             probe_route=ManualRoute::Idle;
             kz_log("manual saves: unavailable campaign level %u node %u",level,node);
-            rsx::show_manual_notice(8);
+            rsx::show_manual_notice(rsx::LoadCancelled);
             return "0";
         }
     }
@@ -308,17 +309,20 @@ static std::string probe_menu(PPUContext& ctx,const char* op) {
         if (verb=="delete") {
             const bool ok=row[0]=='V' && recycle(probe_path(index));
             kz_log("manual saves: recycle slot %d result %d",index,(int)ok);
-            rsx::show_manual_notice(ok ? 6 : 7);
+            rsx::show_manual_notice(ok ? rsx::SlotRecycled : rsx::SaveFailed);
             return "0";
         }
         const int action=verb=="load" ? 2 : (verb=="save" || verb=="replace") ? 1 : 0;
         if (!action || row[0]=='!' || (verb=="save" && row[0]!='E') || (action==2 && row[0]!='V')) {
-            rsx::show_manual_notice(7);
+            rsx::show_manual_notice(rsx::SaveFailed);
             return "0";
         }
         manual_selected_slot=index;
         manual_probe_world=manual_probe_game(); manual_probe_since=GetTickCount64();
-        if (action==2) manual_cover_until=GetTickCount64()+5000;
+        if (action==2) {
+            rsx::show_manual_notice(rsx::ClearLoadNotice);
+            manual_cover_until=GetTickCount64()+5000;
+        }
         manual_probe_request=action;
         return "1";
     }
@@ -360,7 +364,7 @@ static void probe_disk_tick(PPUFunc* orig, PPUContext& ctx, u8* base) {
         !manual_probe_solo(ctx, false)) {
         const int cancelled=manual_probe_disk_pending.exchange(0);
         manual_cover_until=0;
-        if (cancelled) rsx::show_manual_notice(cancelled==1 ? 7 : 8);
+        if (cancelled) rsx::show_manual_notice(cancelled==1 ? rsx::SaveFailed : rsx::LoadCancelled);
         kz_log("manual saves: operation %d cancelled (world/mode/time changed)",cancelled); orig(ctx, base); return;
     }
     if (!probe_disk_range(manager, 0x44) || ld32(P(manager)) != 0x00F39640) {
@@ -373,19 +377,19 @@ static void probe_disk_tick(PPUFunc* orig, PPUContext& ctx, u8* base) {
         if ((count && (count!=1 || !probe_disk_range(queue,12) || ld32(P(queue))>2 || P(queue+4)[0])) ||
             ld32(P(manager+0x2c)) || ld32(P(manager+0x30))) {
             kz_log("manual saves: unexpected native queue or file activity, skipping capture");
-            rsx::show_manual_notice(7);
+            rsx::show_manual_notice(rsx::SaveFailed);
             manual_probe_disk_pending=0; orig(ctx,base); return;
         }
         const auto& previous=probe_previous;
         const u32 at=probe_address, old_n=(u32)previous.size();
         if (at!=ld32(P(manager+0x34)) || !probe_disk_range(at,probe_disk_capacity) || !old_n) {
-            rsx::show_manual_notice(7);
+            rsx::show_manual_notice(rsx::SaveFailed);
             kz_log("manual saves: no valid previous checkpoint"); manual_probe_disk_pending=0; orig(ctx,base); return;
         }
         nested=true; orig(ctx,base); nested=false;
         if (manual_probe_game()!=world || !probe_disk_range(manager,0x44) || ld32(P(manager))!=0x00F39640 || ld32(P(manager+0x34))!=at ||
             !probe_disk_range(at,probe_disk_capacity) || ld32(P(manager+0x2c)) || ld32(P(manager+0x30))) {
-            rsx::show_manual_notice(7);
+            rsx::show_manual_notice(rsx::SaveFailed);
             kz_log("manual saves: manager changed during capture, check the campaign checkpoint"); manual_probe_disk_pending=0; return;
         }
         const u32 n=ld32(P(manager+0x38));
@@ -396,7 +400,7 @@ static void probe_disk_tick(PPUFunc* orig, PPUContext& ctx, u8* base) {
         memcpy(P(at),previous.data(),old_n); st32(P(manager+0x38),old_n);
         const int index=probe_index.load();
         const bool ok=!data.empty() && probe_write(index,data);
-        rsx::show_manual_notice(ok ? (index==quick_slot ? 9 : index) : 7);
+        rsx::show_manual_notice(ok ? (index==quick_slot ? rsx::QuickSaveComplete : index) : rsx::SaveFailed);
         kz_log("manual saves: slot %d %s, %u bytes, %s, previous checkpoint buffer restored",
             index,ok?"written":"capture failed",n,probe_context.c_str());
         manual_probe_disk_pending=0; return;
@@ -410,7 +414,7 @@ static void probe_disk_tick(PPUFunc* orig, PPUContext& ctx, u8* base) {
         !probe_matches_checkpoint(slot.data()+probe_disk_header,slot.size()-probe_disk_header,P(at),old_n)) {
         manual_probe_disk_pending = false;
         manual_cover_until=0;
-        rsx::show_manual_notice(8);
+        rsx::show_manual_notice(rsx::LoadCancelled);
         kz_log("manual saves: disk restore rejected at native read (integrity/checkpoint/buffer mismatch); stock restore proceeds");
         orig(ctx, base); return;
     }
@@ -435,7 +439,7 @@ static void probe_disk_tick(PPUFunc* orig, PPUContext& ctx, u8* base) {
     } else {
         manual_probe_disk_pending = false;
         manual_cover_until=0;
-        rsx::show_manual_notice(8);
+        rsx::show_manual_notice(rsx::LoadCancelled);
         kz_log("manual saves: world changed during disk load; old guest buffer no longer safe to access; verify gameplay");
     }
 }

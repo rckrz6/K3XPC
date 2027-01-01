@@ -28,8 +28,10 @@ folder in place when updating so your slots and key bindings carry over.
   when the save runs. Wait for Quick save complete before leaving.
 - F8 requests a load without asking for confirmation. Unsaved progress will be lost.
   Both hotkeys wait up to five seconds for background loading and
-  checkpoint activity to settle. Gameplay stays visible while it waits.
-  Pausing or leaving active solo play cancels a queued hotkey request.
+  checkpoint activity to settle. While Quick load queued... is visible,
+  you can still take damage. Repeated presses do not queue extra loads.
+  Pausing, dying or leaving solo play cancels the pending request.
+  After respawning, press Quick Load again once you have control.
   Switching missions still requires the saved section in Mission Select.
 - Bind both actions in PC Settings > Mouse and Keyboard. Manual Saves shows
   the current keys. A conflicting existing binding leaves the new action unbound.

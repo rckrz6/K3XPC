@@ -4,6 +4,7 @@
 #define NOMINMAX
 #include <windows.h>
 #ifdef _WIN32
+#include "../manual_notice.h"
 #include <d2d1.h>
 #include <dwrite.h>
 #include <wincodec.h>
@@ -57,10 +58,17 @@ static std::mutex toast_lock; static std::condition_variable toast_cv; static Pi
 #ifdef _WIN32
 static std::atomic<int> saved_slot{0};
 static std::atomic<bool> save_labels_ready{false};
-static constexpr int save_notice_count=12;
+static constexpr int save_notice_count=QuickLoadTimeout;
 static Picture save_labels[save_notice_count];
 void show_manual_notice(int slot) {
-    if (slot>=1 && slot<=save_notice_count) saved_slot.store(slot);
+    if (slot==ClearLoadNotice) {
+        // Retire an old load message even if it has reached the screen. Leave
+        // an unrelated save result alone if it still awaits its first frame.
+        int pending=saved_slot.load();
+        while (pending==NoManualNotice || is_load_notice(pending)) {
+            if (saved_slot.compare_exchange_weak(pending,ClearLoadNotice)) break;
+        }
+    } else if (slot>=1 && slot<=save_notice_count) saved_slot.store(slot);
 }
 static bool paint_toast(const TrophyNotice& n, float u, Picture& out, bool saved=false) {
     static IWICImagingFactory* const wic = new_wic(); static Com<ID2D1Factory> d2d; static Com<IDWriteFactory> dw;
@@ -121,14 +129,20 @@ static void toast_painter() { // asleep until a trophy is completed
         const float scale = std::max(lines(),360u) / 1080.f;
         for (int i=0; i<save_notice_count; ++i) {
             TrophyNotice label{};
-            if (i==5) label.name="Save moved to Recycle Bin";
-            else if (i==6) label.name="Save operation failed";
-            else if (i==7) label.name="Manual load cancelled";
-            else if (i==8) label.name="Quick save complete";
-            else if (i==9) label.name="No quick save available";
-            else if (i==10) label.name="Saving...";
-            else if (i==11) label.name="Quick save cancelled";
-            else label.name = "Game saved  \xC2\xB7  Slot " + std::to_string(i+1);
+            switch (i+1) {
+                case SlotRecycled: label.name="Save moved to Recycle Bin"; break;
+                case SaveFailed: label.name="Save operation failed"; break;
+                case LoadCancelled: label.name="Load cancelled"; break;
+                case QuickSaveComplete: label.name="Quick save complete"; break;
+                case NoQuickSave: label.name="No quick save available"; break;
+                case SavingGame: label.name="Saving..."; break;
+                case QuickSaveCancelled: label.name="Quick save cancelled"; break;
+                case QuickLoadQueued: label.name="Quick load queued..."; break;
+                case QuickLoadCancelled: label.name="Quick load cancelled"; break;
+                case QuickLoadDeath: label.name="Quick load cancelled on death"; break;
+                case QuickLoadTimeout: label.name="Quick load timed out"; break;
+                default: label.name = "Game saved  \xC2\xB7  Slot " + std::to_string(i+1);
+            }
             if (!paint_toast(label,scale,save_labels[i],true))
                 kz_log("manual saves: could not draw slot %d confirmation",i+1);
         }
@@ -211,14 +225,16 @@ void trophies_present(Present& p) {
     static Image* saved_image = nullptr;
     static u64 saved_at = 0;
     static u64 notice_duration = 0;
+    static int active_notice = NoManualNotice;
     if (saved_slot.load() && save_labels_ready.load(std::memory_order_acquire)) {
-        const int slot = saved_slot.exchange(0);
-        saved_at = 0;
+        const int slot = saved_slot.exchange(NoManualNotice);
+        active_notice = next_manual_notice(active_notice,slot);
+        if (!active_notice || slot>0) saved_at=0;
         if (slot>=1 && slot<=save_notice_count && save_labels[slot-1].w) {
             upload(saved_image,save_labels[slot-1]);
-            // A result replaces Saving... immediately. Bound it by the queue
-            // and native capture timeouts in case the game stops ticking.
-            notice_duration = slot==11 ? 20000000000ull : 2000000000ull;
+            // Bound pending messages even when the game stops ticking.
+            notice_duration = slot==SavingGame ? 20000000000ull :
+                slot==QuickLoadQueued ? 5000000000ull : 2000000000ull;
             saved_at = now;
         }
     }
