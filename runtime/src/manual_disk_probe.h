@@ -314,6 +314,7 @@ static void probe_disk_tick(PPUFunc* orig, PPUContext& ctx, u8* base) {
         memcpy(P(at),previous.data(),old_n); st32(P(manager+0x38),old_n);
         const int index=probe_index.load();
         const bool ok=!data.empty() && probe_write(index,data);
+        if (ok) rsx::show_manual_save(index);
         kz_log("manual saves: slot %d %s, %u bytes, %s, previous checkpoint buffer restored",
             index,ok?"written":"capture failed",n,probe_context.c_str());
         manual_probe_disk_pending=0; return;

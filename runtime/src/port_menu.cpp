@@ -843,6 +843,7 @@ static void hook_trace(u32 entry, u32 name, u32 stub) { // entry: {name, descrip
 }
 #if KZ_GAME == 3
 #ifdef _WIN32
+namespace rsx { void show_manual_save(int slot); }
 #include "manual_disk_probe.h"
 #endif
 // Use only the two fixed calls, on the level scripting thread, not the pause-menu Lua state.
