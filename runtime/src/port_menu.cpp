@@ -467,6 +467,9 @@ static bool manual_probe_enabled() {
 #endif
 }
 static bool manual_probe_installed = false;
+// Keep a hotkey load distinct from a menu load until dispatch. A menu
+// request has to survive unpausing, but a hotkey must not outlive gameplay.
+static constexpr int quick_load_request = 3;
 static std::atomic<int> manual_probe_request{0};
 static std::atomic<u32> manual_probe_world{0};
 static std::atomic<u64> manual_probe_since{0};
@@ -1003,18 +1006,27 @@ static void manual_probe_time(PPUContext& ctx, u8* base) {
         if (op && GetTickCount64()-(edge>>2)<250 && probe_route.load()==ManualRoute::Idle &&
             !manual_restore_cover() && !manual_probe_request.load() && !manual_probe_disk_pending.load() &&
             kz3_in_game() && kz3_mouse_for_view() && manual_probe_solo(ctx) && kz3_player() && kz3_soldier()) {
+            const u64 quiet=fs_archive_quiet_ms();
             if (op==2 && probe_row(quick_slot)[0]!='V') {
+                kz_log("manual saves: quick load rejected (missing or invalid quicksave)");
                 rsx::show_manual_notice(10);
-            } else if (fs_archive_quiet_ms()<=1000) {
-                rsx::show_manual_notice(op==1 ? 7 : 8);
+            } else if (op==1 && quiet<=1000) {
+                // Never capture a different moment just because the player
+                // pressed Quick Save while the map was still streaming.
+                kz_log("manual saves: quick save rejected (streaming, quiet_ms=%llu)",(unsigned long long)quiet);
+                rsx::show_manual_notice(7);
             } else {
                 manual_selected_slot=quick_slot;
                 manual_probe_world=manual_probe_game();
                 manual_probe_since=GetTickCount64();
-                if (op==2) manual_cover_until=GetTickCount64()+5000;
-                manual_probe_request=op;
-                kz_log("manual saves: quick %s requested",op==1 ? "save":"load");
+                // Leave gameplay visible until dispatch actually starts.
+                manual_probe_request=op==2 ? quick_load_request : op;
+                kz_log("manual saves: quick %s requested, quiet_ms=%llu",op==1 ? "save":"load",(unsigned long long)quiet);
             }
+        } else if (op==2) {
+            kz_log("manual saves: quick load ignored (age_ms=%llu, route=%d, cover=%d, request=%d, pending=%d, play=%d, input=%d)",
+                (unsigned long long)(GetTickCount64()-(edge>>2)),(int)probe_route.load(),(int)manual_restore_cover(),
+                manual_probe_request.load(),manual_probe_disk_pending.load(),(int)kz3_in_game(),(int)kz3_mouse_for_view());
         }
     }
     if (waiting) {
@@ -1038,8 +1050,7 @@ static void manual_probe_time(PPUContext& ctx, u8* base) {
         fs_archive_quiet_ms()>1000 && guest_mapped(top) && guest_mapped(bottom) &&
         ld32(P(top))==ld32(P(bottom))) {
         const u32 world=manual_probe_game(), m=world+0x17c;
-        if (probe_disk_range(m,0x44) && ld32(P(m))==0x00F39640 && !ld32(P(m+8)) &&
-            !ld32(P(m+0x30)) && !ld32(P(m+0x2c)) && probe_active_difficulty() &&
+        if (probe_manager_idle(m) && probe_active_difficulty() &&
             probe_disk_range(ld32(P(m+0x34)),probe_disk_capacity) &&
             probe_disk_snapshot(P(ld32(P(m+0x34))),ld32(P(m+0x38)))) {
             auto expected=ManualRoute::Waiting;
@@ -1051,21 +1062,30 @@ static void manual_probe_time(PPUContext& ctx, u8* base) {
         }
     }
 #endif
-    const int requested = manual_probe_request.load();
-    if (!inside && requested) {
-        if (GetTickCount64() - manual_probe_since.load() > 5000 || manual_probe_world.load() != manual_probe_game()) {
-            manual_probe_request = 0;
+    int queued = manual_probe_request.load();
+    if (!inside && queued) {
+        const bool quick = queued==quick_load_request;
+        const int requested = quick ? 2 : queued;
+        const bool expired = GetTickCount64() - manual_probe_since.load() > 5000 || manual_probe_world.load() != manual_probe_game();
+        const bool playable = !expired && kz3_in_game() && kz3_mouse_for_view() &&
+            manual_probe_solo(ctx) && kz3_player() && kz3_soldier();
+        if (expired || (quick && !playable)) {
+            if (manual_probe_request.compare_exchange_strong(queued,0)) {
 #ifdef _WIN32
-            if (requested==2) manual_cover_until=0;
-            rsx::show_manual_notice(requested==1 ? 7 : 8);
+                if (requested==2) manual_cover_until=0;
+                rsx::show_manual_notice(requested==1 ? 7 : 8);
 #endif
-            kz_log("manual save probe: cancelled (no safe gameplay tick or level changed): game=%d input=%d player=%d soldier=%d film=%d quiet=%llu stack-empty=%d",
-                (int)kz3_in_game(), (int)kz3_mouse_for_view(), (int)(kz3_player()!=0), (int)(kz3_soldier()!=0), (int)kz3_film_on(),
-                (unsigned long long)fs_archive_quiet_ms(), (int)(guest_mapped(top) && guest_mapped(bottom) && ld32(P(top)) == ld32(P(bottom))));
-        } else if (kz3_in_game() && kz3_mouse_for_view() && manual_probe_solo(ctx)
-            && kz3_player() && kz3_soldier() && fs_archive_quiet_ms() > 1000
+                kz_log("manual saves: %s cancelled (%s) game=%d input=%d player=%d soldier=%d film=%d quiet_ms=%llu stack-empty=%d",
+                    quick ? "quick load" : requested==1 ? "save" : "load", expired ? "timeout or world changed" : "gameplay interrupted",
+                    (int)kz3_in_game(), (int)kz3_mouse_for_view(), (int)(kz3_player()!=0), (int)(kz3_soldier()!=0), (int)kz3_film_on(),
+                    (unsigned long long)fs_archive_quiet_ms(), (int)(guest_mapped(top) && guest_mapped(bottom) && ld32(P(top)) == ld32(P(bottom))));
+            }
+        } else if (playable && fs_archive_quiet_ms() > 1000
+#ifdef _WIN32
+            && (!quick || probe_manager_idle(manual_probe_game()+0x17C))
+#endif
             && guest_mapped(top) && guest_mapped(bottom) && ld32(P(top)) == ld32(P(bottom))) {
-            if (manual_probe_request.exchange(0) == requested) {
+            if (manual_probe_request.compare_exchange_strong(queued,0)) {
 #ifdef _WIN32
                 inside=true;
                 auto script=[&](const char* source) {
@@ -1089,8 +1109,7 @@ static void manual_probe_time(PPUContext& ctx, u8* base) {
                 };
                 const int index=manual_selected_slot.load();
                 const u32 manager=manual_probe_game()+0x17C;
-                if (probe_disk_range(manager,0x44) && ld32(P(manager))==0x00F39640 &&
-                    !ld32(P(manager+8)) && !ld32(P(manager+0x30)) && !ld32(P(manager+0x2C))) {
+                if (probe_manager_idle(manager)) {
                     const auto context=script("return tostring(gGame:GetCurrentLevelID())..'|'..tostring(gGame:GetActiveSectionName())");
                     std::string saved;
                     probe_loaded.clear();
@@ -1109,7 +1128,8 @@ static void manual_probe_time(PPUContext& ctx, u8* base) {
                         rsx::show_manual_notice(requested==1 ? 7 : 8);
                     } else if (requested==2 && (saved!=context || (probe_loaded[61] && probe_loaded[61]!=difficulty))) {
                         kz_log("manual saves: slot needs %.128s difficulty code %u",saved.c_str(),(unsigned)probe_loaded[61]);
-                        // The native slot dialog already confirmed leaving gameplay.
+                        // The slot dialog confirmed leaving gameplay, or the
+                        // player explicitly requested a quick load.
                         if (arriving || !probe_begin(index,ManualRoute::Returning)) {
                             rsx::show_manual_notice(8);
                         } else {

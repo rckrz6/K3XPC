@@ -132,6 +132,10 @@ static bool probe_disk_range(u32 at, u32 n) {
     }
     return true;
 }
+static bool probe_manager_idle(u32 m) {
+    return probe_disk_range(m,0x44) && ld32(P(m))==0x00F39640 && !ld32(P(m+8)) &&
+        !ld32(P(m+0x30)) && !ld32(P(m+0x2C));
+}
 static u8 probe_active_difficulty() {
     // Mirror the live difficulty getter at 0x7BDDF8 before crosshair overrides.
     const u32 game=ld32(P(0x15FCF90));
@@ -189,6 +193,14 @@ static std::string probe_menu(PPUContext& ctx,const char* op) {
         return key ? kbm_key_name(key) : "UNBOUND";
     }
     const auto stage=probe_stage_now();
+    // A pause can suspend the level script entirely. Discard only unstarted
+    // hotkey loads here, never a menu request or a routed campaign restore.
+    if (!strcmp(op,"visible") || !strcmp(op,"return")) {
+        quick_edge.store(0);
+        int expected=quick_load_request;
+        if (manual_probe_request.compare_exchange_strong(expected,0))
+            kz_log("manual saves: quick load cancelled (menu opened)");
+    }
     if (!strcmp(op,"opening") || !strcmp(op,"missing") || !strcmp(op,"titled") ||
         !strcmp(op,"ready") || !strcmp(op,"closed")) {
         kz_log("manual saves: slot picker %s",op);

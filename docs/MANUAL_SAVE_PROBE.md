@@ -18,7 +18,11 @@ trigger normal autosaves. Keep your regular playthrough separate.
 ## Quick Save and Quick Load
 
 - F5 replaces only manual_saves/quicksave.kzs. Wait for the quick save confirmation.
-- F8 loads that file immediately, even across missions. Unsaved progress will be lost.
+- F8 requests a load without asking for confirmation. Unsaved progress will be lost.
+  After a map change, it waits up to five seconds for background loading and
+  checkpoint activity to settle. Gameplay stays visible while it waits.
+  Pausing or leaving active solo play cancels a queued hotkey load.
+  Switching missions still requires the saved section in Mission Select.
 - Bind both actions in PC Settings > Mouse and Keyboard. Manual Saves shows
   the current keys. A conflicting existing binding leaves the new action unbound.
 - Use these keys during ordinary solo campaign gameplay. They do not work in
