@@ -2,17 +2,7 @@
 
 // Isolated Windows experiment. V2 stores the live level and section, separate
 // from the engine's per-session scratch file and the old PowerShell capture.
-static constexpr u32 probe_disk_capacity = 0x80000, probe_disk_header = 224;
-// V3 appends two magazine records. Persist values only, never guest addresses.
-struct ProbeMagazine { u32 kind=0, capacity=0, loaded=0, reserve=0; };
-static ProbeMagazine probe_mags[2];
-static u64 probe_ammo_started;
-static unsigned probe_ammo_attempt;
-static constexpr bool probe_difficulty_matches(unsigned saved,unsigned live) {
-    return saved==0 || (saved<=4 && live==saved);
-}
-static_assert(probe_difficulty_matches(2,2) && !probe_difficulty_matches(2,3) &&
-              !probe_difficulty_matches(2,0) && probe_difficulty_matches(0,2));
+static constexpr u32 probe_disk_capacity = 0x80000, probe_disk_header = 192;
 static PPUFunc *probe_disk_world_tick_a, *probe_disk_world_tick_b;
 static std::atomic<int> probe_index{1};
 static std::string probe_context;
@@ -67,17 +57,17 @@ static bool probe_disk_snapshot(const u8* d, size_t n) {
     return n >= 64 && n <= probe_disk_capacity && be(d, 4) == 0xBC && be(d + 4, 4) == 0x00040401;
 }
 static bool probe_disk_read(int index, std::vector<u8>& slot, std::string& context) {
-    if (index < 1 || index > 5 || !probe_disk_small_file(probe_path(index),slot,probe_disk_header+probe_disk_capacity)
-        || slot.size()<192+64) return false;
-    const bool legacy=!memcmp(slot.data()+32,"KZMSP002",8);
-    if (!legacy && memcmp(slot.data()+32,"KZMSP003",8)) return false;
-    const size_t header=legacy ? 192 : probe_disk_header;
+    if (index < 1 || index > 5 || !probe_disk_small_file(probe_path(index),slot,224+probe_disk_capacity)
+        || slot.size()<probe_disk_header+64) return false;
+    const bool v3 = !memcmp(slot.data()+32,"KZMSP003",8);
+    if (!v3 && memcmp(slot.data()+32,"KZMSP002",8)) return false;
+    const size_t header = v3 ? 224 : probe_disk_header;
     u8 hash[32];
     if (!probe_disk_hash(slot.data()+32,slot.size()-32,hash) || memcmp(hash,slot.data(),32) ||
         be(slot.data()+40,4)!=slot.size()-header || memcmp(slot.data()+52,"BCUS98234",9) ||
         !probe_disk_snapshot(slot.data()+header,slot.size()-header)) return false;
-    // Normalize only the verified in-memory copy for the existing restore path.
-    if (legacy) slot.insert(slot.begin()+192,32,0);
+    // Ignore the discontinued V3 extension only after checking the entire file.
+    if (v3) slot.erase(slot.begin()+probe_disk_header,slot.begin()+224);
     context.assign((const char*)slot.data()+64,strnlen((const char*)slot.data()+64,128));
     return slot[61] <= 4 && probe_context_ok(context);
 }
@@ -86,12 +76,7 @@ static bool probe_write(int index,const std::vector<u8>& data) {
     if (!probe_difficulty_code || probe_difficulty_code > 4) return false;
     std::vector<u8> d(probe_disk_header+data.size());
     d[61]=probe_difficulty_code;
-    memcpy(d.data()+32,"KZMSP003",8); put(d.data()+40,4,data.size()); put(d.data()+44,8,(u64)time(nullptr));
-    for (int i=0;i<2;i++) {
-        auto* out=d.data()+192+16*i;
-        const auto& m=probe_mags[i];
-        put(out,4,m.kind); put(out+4,4,m.capacity); put(out+8,4,m.loaded); put(out+12,4,m.reserve);
-    }
+    memcpy(d.data()+32,"KZMSP002",8); put(d.data()+40,4,data.size()); put(d.data()+44,8,(u64)time(nullptr));
     memcpy(d.data()+52,"BCUS98234",9); memcpy(d.data()+64,probe_context.data(),probe_context.size());
     memcpy(d.data()+probe_disk_header,data.data(),data.size());
     if (!probe_disk_hash(d.data()+32,d.size()-32,d.data())) return false;
@@ -111,17 +96,17 @@ static int probe_pick(int action) {
         if (valid[i]) {
             time_t ts=(time_t)be(slot.data()+44,8); struct tm local{}; wchar_t stamp[40]={};
             if (!localtime_s(&local,&ts)) wcsftime(stamp,40,L"%Y-%m-%d %H:%M",&local);
-            label+=std::wstring(stamp)+L"   "+widen(section.substr(section.find('|')+1));
+            label+=std::wstring(stamp)+L"   "+widen(section);
             label+=L"   ";
             label+=probe_difficulty_label(slot[61]);
         } else label+=exists[i]?L"Unreadable":L"Empty";
         rows.push_back(label);
     }
-    const int i=dialog_pick(L"Manual saves",L"Solo campaign only. Load in the same section.",rows,
+    const int i=dialog_pick(L"Manual saves (Alpha)",L"Solo only. Magazines may refill and bodies may disappear.",rows,
         action==1?L"Save":action==2?L"Load":L"Delete",L"Cancel");
     if(i<0 || i>=5 || (action!=1 && !valid[i])) return -1;
     if((action==1 && exists[i]) || action==3) {
-        if(dialog_pick(L"Manual saves",action==1?L"Replace this manual save?":L"Move this save to the Recycle Bin?",
+        if(dialog_pick(L"Manual saves (Alpha)",action==1?L"Replace this manual save?":L"Move this save to the Recycle Bin?",
             {rows[i]},action==1?L"Replace":L"Delete",L"Cancel")!=0) return -1;
     }
     if(action==3) { bool ok=recycle(probe_path(i+1)); kz_log("manual saves: recycle slot %d result %d",i+1,(int)ok); return -1; }
@@ -149,66 +134,98 @@ static u8 probe_active_difficulty() {
     const u32 mode=ld32(P(settings+12));
     return mode<4 ? static_cast<u8>(mode+1) : 0;
 }
-// Caller has already checked weapon class, capacity and count bounds.
-static constexpr bool probe_ammo_matches(u32 cap, u32 loaded, u32 reserve, u32 rounds, u32 spare) {
-    if (loaded+reserve==rounds+spare || reserve==spare) return true;
-    // City Blocks: the native refill drew nine reserve rounds for eight empty slots.
-    return loaded==cap && rounds<cap && loaded+reserve+1==rounds+spare;
+// Only the isolated Windows profile can arm this one-shot offline launch.
+enum class ManualRoute { Idle, Returning, Lobby, Armed, Waiting };
+static std::atomic<ManualRoute> probe_route{ManualRoute::Idle};
+static std::atomic<u64> probe_until{0};
+static PPUFunc* probe_continue_orig=nullptr;
+static std::vector<u8> probe_target;
+static void probe_stage(ManualRoute next, u64 ms) {
+    probe_until=GetTickCount64()+ms;
+    probe_route=next;
 }
-static_assert(probe_ammo_matches(32,32,215,24,224));
-static_assert(probe_ammo_matches(32,32,216,24,224));
-static_assert(probe_ammo_matches(32,32,224,24,224));
-static_assert(!probe_ammo_matches(32,32,214,24,224));
-static_assert(!probe_ammo_matches(32,31,216,24,224));
-static_assert(!probe_ammo_matches(32,32,223,32,224));
-// Same equipped-item accessor and magazine layout used by cheats_soldier.
-// Only copy reloadable magazines. Never persist a pointer or touch grenades.
-static bool probe_magazines(PPUContext& ctx,u8* base,u32 who,bool restore) {
-    const bool trace=restore && (probe_ammo_attempt==1 || probe_ammo_attempt==8 || probe_ammo_attempt==30);
-    auto unavailable=[&](const char* why) {
-        if(trace) kz_log("manual saves: ammo attempt %u: %s",probe_ammo_attempt,why);
+static ManualRoute probe_stage_now() {
+    auto stage=probe_route.load();
+    if (stage!=ManualRoute::Idle && GetTickCount64()>probe_until.load() &&
+        probe_route.compare_exchange_strong(stage,ManualRoute::Idle))
+        kz_log("manual saves: cancelled expired campaign transition");
+    return probe_route.load();
+}
+static bool probe_launch_ok(const std::vector<u8>& d) {
+    // BCUS98234 1.14. Match only the observed 136-byte game settings block.
+    if (!probe_continue_orig || d.size()<probe_disk_header+204 || !d[61] || d[61]>4) return false;
+    const auto* launch=d.data()+probe_disk_header+64;
+    return be(launch,4)==136 && be(launch+4,2)==0xbc && launch[6]==0xff &&
+        be(launch+80,2)>0 && be(launch+80,2)<0x8000;
+}
+static bool probe_begin(int index, ManualRoute stage) {
+    std::string context;
+    if (!probe_disk_read(index,probe_target,context) || !probe_launch_ok(probe_target)) {
+        dialog_pick(L"Manual saves (Alpha)",L"Missing difficulty or unsupported launch data. Load in the original section.",
+            {L"Return"},L"OK",L"Cancel");
         return false;
-    };
-    if (!restore) for(auto& mag:probe_mags) mag={};
-    if (!probe_disk_range(who,0x634) || !ld32(P(who+0x630))) return unavailable("inventory unavailable");
-    constexpr u32 getter=0x61F8F8;
-    if (getter<kz_text_begin || getter>=kz_text_end) return false;
-    auto fn=kz_func_table[(getter-kz_text_begin)/4];
-    if (!fn) return false;
-    PPUContext c=ctx;
-    c.r[1]-=0x200; c.r[3]=who; fn(c,base);
-    const u32 item=(u32)c.r[3];
-    if (!probe_disk_range(item,0x24C)) return unavailable("no equipped item");
-    if (ld32(P(item+0xF0))!=who) return unavailable("item owner mismatch");
-    const u32 kind=ld32(P(item));
-    if (kind!=0xF5B198 && kind!=0xF5D5B0 && kind!=0xF5E2D0) return unavailable("item is not a supported gun");
-    bool found=false;
-    for(int i=0;i<2;i++) {
-        const u32 ptr=ld32(P(item+0x23C+i*12));
-        if (ptr<8 || !probe_disk_range(ptr-8,0x28)) continue;
-        const u32 mag=ptr-8, res=ld32(P(mag+0x10)), counts=ld32(P(mag+0x24));
-        if (!probe_disk_range(res,20) || !probe_disk_range(counts,20)) continue;
-        const u32 def=ld32(P(res+0x10));
-        if (!probe_disk_range(def,20) || P(def+12)[0]) continue;
-        const u32 cap=ld32(P(def+16)), loaded=ld32(P(counts+16)), reserve=ld32(P(counts+12));
-        if (!cap || cap>4096 || loaded>cap || reserve>65535) continue;
-        if (!restore) {
-            probe_mags[i]={kind,cap,loaded,reserve};
-            kz_log("manual saves: mag %d captured %u/%u reserve %u",i,loaded,cap,reserve);
-        } else {
-            const auto* m=probe_loaded.data()+192+16*i;
-            const u32 rounds=(u32)be(m+8,4), spare=(u32)be(m+12,4);
-            if (trace) kz_log("manual saves: attempt %u mag %d live %08X %u/%u + %u saved %08X %u/%u + %u",
-                probe_ammo_attempt,i,kind,loaded,cap,reserve,(u32)be(m,4),rounds,(u32)be(m+4,4),spare);
-            if (be(m,4)!=kind || be(m+4,4)!=cap || rounds>cap || spare>65535) continue;
-            // Native restore may transfer reserve into the gun or just refill it.
-            if (!probe_ammo_matches(cap,loaded,reserve,rounds,spare)) continue;
-            st32(P(counts+16),rounds); st32(P(counts+12),spare);
-            kz_log("manual saves: mag %d restored %u/%u reserve %u (native %u + %u)",i,rounds,cap,spare,loaded,reserve);
-        }
-        found=true;
     }
-    return found || unavailable("no matching ready magazine and ammo totals");
+    manual_selected_slot=index;
+    probe_stage(stage,30000);
+    kz_log("manual saves: routing to %s difficulty %u",context.c_str(),(unsigned)probe_target[61]);
+    return true;
+}
+static void probe_continue(PPUContext& ctx,u8* base) {
+    if (probe_stage_now()!=ManualRoute::Armed) { probe_continue_orig(ctx,base); return; }
+    probe_route=ManualRoute::Idle;
+    // ContinueGame reads the saved profile (+77C), then configures the live
+    // game (+778). Substitute just the launch record during the synchronous read.
+    const u32 p=ld32(P(0x15FCF80+0x77C));
+    if (!probe_launch_ok(probe_target) || !probe_disk_range(p,0x11B14) ||
+        ld32(P(p+8)) || P(p+0x18)[0] || ld32(P(p+0x119D8))==0xffffffffu ||
+        P(p+0x119dc)[0]==0xff || P(p+0x119df)[0] || ld32(P(p+0x11a10))!=136) {
+        kz_log("manual saves: profile not ready for launch"); return;
+    }
+    struct Backup {
+        u8* ptr; u8 original[140];
+        ~Backup() { memcpy(ptr,original,sizeof original); }
+    };
+    {
+        Backup backup{P(p+0x11a10),{}};
+        memcpy(backup.original,backup.ptr,sizeof backup.original);
+        memcpy(backup.ptr,probe_target.data()+probe_disk_header+64,sizeof backup.original);
+        probe_continue_orig(ctx,base);
+    }
+    probe_stage(ManualRoute::Waiting,120000);
+}
+static std::string probe_menu(PPUContext& ctx,const char* op) {
+    if (!manual_probe_installed) return "0";
+    const auto stage=probe_stage_now();
+    if (!strcmp(op,"visible")) return manual_probe_solo(ctx,false) ? "1":"0";
+    if (!strcmp(op,"return")) {
+        if (stage!=ManualRoute::Returning) { probe_route=ManualRoute::Idle; return "0"; }
+        probe_stage(ManualRoute::Lobby,15000); return "1";
+    }
+    if (!strcmp(op,"launch")) {
+        if (stage!=ManualRoute::Lobby) return "0";
+        probe_stage(ManualRoute::Armed,1500); return "1";
+    }
+    if (!strcmp(op,"started")) {
+        if (stage==ManualRoute::Waiting) return std::to_string(probe_target[61]);
+        probe_route=ManualRoute::Idle;
+        dialog_pick(L"Manual saves (Alpha)",L"Campaign launch failed. Check that Continue is available.",{L"Return"},L"OK",L"Cancel");
+        return "0";
+    }
+    if (stage!=ManualRoute::Idle || manual_probe_request.load() || manual_probe_disk_pending.load()) return "0";
+    if (!strcmp(op,"main")) {
+        const int slot=probe_pick(2);
+        return slot>0 && probe_begin(slot,ManualRoute::Lobby) ? "1":"0";
+    }
+    if (!manual_probe_solo(ctx) || !kz3_player() || !kz3_soldier()) return "0";
+    if (!strcmp(op,"allowed")) return "1";
+    const int action=!strcmp(op,"save") ? 1 : !strcmp(op,"load") ? 2 : !strcmp(op,"delete") ? 3 : 0;
+    if (!action) return "0";
+    const int slot=probe_pick(action);
+    if (slot<=0 || action==3 || !manual_probe_solo(ctx)) return "0";
+    manual_selected_slot=slot;
+    manual_probe_world=manual_probe_game(); manual_probe_since=GetTickCount64();
+    manual_probe_request=action;
+    return "1";
 }
 static bool probe_prepare_capture(u32 manager) {
     probe_address=ld32(P(manager+0x34));
@@ -226,7 +243,7 @@ static bool probe_prepare_capture(u32 manager) {
 static void probe_disk_tick(PPUFunc* orig, PPUContext& ctx, u8* base) {
     static thread_local bool nested = false;
     static thread_local u32 last_state = ~0u;
-    if (nested || !manual_probe_disk_pending.load() || manual_probe_disk_pending.load()==3) { last_state = ~0u; orig(ctx, base); return; }
+    if (nested || !manual_probe_disk_pending.load()) { last_state = ~0u; orig(ctx, base); return; }
     const u32 world = manual_probe_game(), manager = world + 0x17C;
     if (!world || world != manual_probe_world.load() || GetTickCount64() - manual_probe_since.load() > 15000 ||
         !manual_probe_solo(ctx, false)) {
@@ -291,9 +308,7 @@ static void probe_disk_tick(PPUFunc* orig, PPUContext& ctx, u8* base) {
         memcpy(P(at), previous.data(), previous.size());
         st32(P(manager + 0x38), old_n);
         if (state != 2) {
-            probe_ammo_started=0;
-            probe_ammo_attempt=0;
-            manual_probe_disk_pending = state==3 ? 3 : 0;
+            manual_probe_disk_pending = false;
             kz_log("manual save probe: disk buffer supplied (%u bytes), native state %u, previous native buffer restored; verify gameplay", n, state);
         }
     } else {
@@ -310,6 +325,13 @@ static bool probe_disk_init() {
         ld32(P(0x501BA0)) != 0x3CC00008 || ld32(P(0x502018)) != 0x4BFFDB1D) return false;
     for (u32 f : {a, b})
         if (f < kz_text_begin || f >= kz_text_end || !kz_func_table[(f - kz_text_begin) / 4]) return false;
+    constexpr u32 launch=0x4DBAB0;
+    if (ld32(P(0x1362500))==launch && ld32(P(launch+0x68))==0x4BFFFE99 &&
+        launch>=kz_text_begin && launch<kz_text_end) {
+        auto& entry=kz_func_table[(launch-kz_text_begin)/4];
+        if (entry) { probe_continue_orig=entry; entry=probe_continue; }
+    }
+    kz_log("manual saves: campaign launch hook %s",probe_continue_orig?"ready":"unavailable");
     probe_disk_world_tick_a = kz_func_table[(a - kz_text_begin) / 4];
     probe_disk_world_tick_b = kz_func_table[(b - kz_text_begin) / 4];
     kz_func_table[(a - kz_text_begin) / 4] = probe_disk_tick_a;

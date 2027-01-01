@@ -84,10 +84,6 @@ HOOK(000E298C) { const u32 from = (u32)ctx.lr; if ((from == 0x6B12F8 || from == 
 static void no_revive(u32 who);
 void cheats_soldier(PPUContext& ctx, u8* base, u32 who) {
     const u32 p = player_of(ctx, base, who); if (!p) return;
-#if KZ_GAME == 3 && defined(_WIN32)
-    extern void manual_probe_ammo_tick(PPUContext&,u8*,u32);
-    manual_probe_ammo_tick(ctx,base,who);
-#endif
     static u32 whose; static float z0, z; static u64 since; if (const int god = gfx_get(GFX_GOD); god) { const u64 t = GetTickCount64(); const float h = ldf(who + 0xD8); // the height, metres
         if (who != whose || !(h < z)) { whose = who; z0 = h; since = t; if (lost) kz_log("cheats: no longer falling"); lost = false; } else if (!lost && t - since > 3000 && z0 - h > 40) { lost = true; kz_log("cheats: %.0f m down, god mode is off until the next life", z0 - h); } z = h; } else lost = false;
     no_revive(who); if (!gfx_get(GFX_AMMO) && !logs()) return; PPUContext c = ctx; c.r[1] -= 0x200; c.r[3] = who; kz_func_table[(0x61F8F8 - kz_text_begin) / 4](c, base); const u32 item = (u32)c.r[3]; if (!ok(item)) return; // what is in the hands

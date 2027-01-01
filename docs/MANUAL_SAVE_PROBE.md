@@ -1,30 +1,48 @@
-# Manual saves — five-slot experiment for Windows 1.2.4
+# Manual saves (Alpha) for K3XPC 1.2.4 on Windows
 
-Only use the isolated test profile with BCUS98234 1.14. Start with the
-original Continue option, wait for stable on-foot solo gameplay, and open
-MANUAL SAVES (TEST) from pause. The Windows picker offers Save game, Load
-game and Delete save. Wait for gameplay to resume and check the dated row
-before leaving. Do not test during scripted interactions, vehicles, movies,
-death, loading, co-op or multiplayer. Restricted-state checks are incomplete.
+Use Start-ManualSaveProbe.ps1 with the isolated test profile, BCUS98234 update
+1.14. Back up the test profile before experimenting. A mission change can
+trigger normal autosaves. Keep your regular playthrough separate.
 
-The five campaign-1.kzs through campaign-5.kzs files are written separately
-under manual_saves. The earlier probe-slot-01.kzs capture stays untouched.
-KZMSP002 records the level ID and active section reported by the engine,
-a timestamp, title ID, payload length and native snapshot. SHA-256 covers
-the metadata and payload. Only use locally generated saves. This integrity
-check cannot make an untrusted file safe.
+## Menus
 
-## Test sequence
+- Main menu > Load Manual Save (Alpha) starts an offline campaign load.
+  The profile needs a working Continue checkpoint first.
+- Pause in solo campaign to save, load or delete. The five slots appear
+  in a Windows picker. Wait for gameplay to resume, then reopen the picker
+  and verify the timestamp before quitting.
+- Continue and Restart Last Checkpoint still use the game's checkpoint.
+  The separate files are manual_saves/campaign-1.kzs through campaign-5.kzs.
+  Loading another mission discards unsaved progress after confirmation.
 
-1. Save two slots at distinct locations in one section. Check both rows.
-2. Load each and compare total ammo, grenades, enemy state and position.
-3. Restart Last Checkpoint must still restore the factory checkpoint.
-4. Quit completely, Continue, then load a slot in the same section.
-5. Try a different section. The test should refuse that load.
-6. Test cancelling an overwrite and deleting only a disposable slot.
+## What the game can restore
 
-Check probe-stderr.log for "manual saves:" and "manual save probe:".
-The previous one-slot experiment required patching a scratch-file digest
-after a restart. This version compares the live level and section instead.
-Automatic section transitions and main-menu loading are pending. No PowerShell
-capture is required for these five slots.
+The game writes a native campaign snapshot. It reconstructs the world upon
+loading. This is not a frame-by-frame recording of the running process.
+
+- In same-section tests, position, overall ammo, grenades and enemy kills
+  persisted. The game can refill a magazine when rebuilding a weapon.
+  This version leaves that behavior alone. It never forces weapon counters.
+- Bodies can disappear even when the enemies stay dead. The native restore
+  does not reliably recreate temporary objects. Health follows the game's
+  normal regeneration and restore behavior.
+- Solo only. A single player's snapshot does not cover synchronized players
+  or network state. Some restricted states disable the rows. Avoid vehicles,
+  scripted interactions, films, death and transitions. The game needs a
+  controllable player and an idle save manager. A request can time out.
+- Cross-mission loading is experimental. It uses the saved mission settings
+  for one native Continue call, restores the profile record immediately,
+  then waits up to two minutes for gameplay. A wrong section, difficulty or
+  changed slot stops the restore to avoid mixing mission scripts. A failed
+  transition may leave you at a normal checkpoint. Check probe-stderr.log.
+- Slots without a difficulty can only be restored from the same section.
+  Resave to another slot on the desired difficulty to enable mission loading.
+  V2 and V3 files are checked before loading. V3 magazine records are ignored.
+  Only use your own files. Checksums detect damage, not malicious content.
+
+## Test checklist
+
+1. From the main menu load a dated slot with a recorded difficulty.
+2. From another mission load the same slot. Verify the position and objectives.
+3. Check that Restart Last Checkpoint and Continue still use normal checkpoints.
+4. Cancel an overwrite, restart and verify both slots. Delete only a spare.
