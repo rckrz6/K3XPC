@@ -623,9 +623,15 @@ static bool k3_main(std::string& s) { // the main menu: PC SETTINGS and TROPHIES
     if (manual_probe_enabled()) {
         const std::string enter="gMenu:DoAction(\"open(file:///campaign/campaignlobby.gum)\")";
         const std::string tail="gRoot:GetTag(\"dopt_control_ok_mc\"):SetEnabled(false)"+nl+"\t\t\tend"+nl;
-        const std::string campaign="<listitem label=\"@key{menu_campaign}\" onaccept=\"script(mainmenuscript, LoadCampaign)\"/>"+nl;
-        if (!replace_once(s,campaign,campaign+"<listitem label=\"LOAD MANUAL SAVE (ALPHA)\" onaccept=\"script(mainmenuscript,PortManualLoad)\"/>"+nl) ||
-            !replace_once(s, "function LoadCampaign()", "function PortManualLoad()"+nl+
+        // Campaign markup varies by update. Fall back to the known Options anchor.
+        const auto options=s.find(opt);
+        if (options==s.npos) return false;
+        const auto campaign=s.find("label=\"@key{menu_campaign}\"");
+        const auto next=campaign<options ? s.find("<listitem ",campaign) : s.npos;
+        const bool after_campaign=next<options && s.find("</list>",campaign)>options;
+        s.insert(after_campaign ? next : options,
+            "<listitem label=\"LOAD MANUAL SAVE (ALPHA)\" onaccept=\"script(mainmenuscript,PortManualLoad)\"/>"+nl);
+        if (!replace_once(s, "function LoadCampaign()", "function PortManualLoad()"+nl+
                 "if ceTrace(\"PORTjmain\") == \"1\" then "+enter+" end"+nl+"end"+nl+"function LoadCampaign()") ||
             s.find(tail)==s.npos) return false;
         const auto pos=s.find(tail,s.find("function OnPageOn()"));
@@ -636,16 +642,21 @@ static bool k3_main(std::string& s) { // the main menu: PC SETTINGS and TROPHIES
         && k3_quit(s, "mainmenuscript", "", "<listitem label=\"@key{menu_credits}\" onaccept=\"open(file:///campaign/endcreditsmain.gum)\"/>" + nl, "\t<data id=\"login\" src=\"object://login\" ondatachanged=\"script(mainmenuscript, LoginCallback)\"/>" + nl)
         && replace_once(s, "\t\tfunction OnPageOn()" + nl, "\t\tfunction OnPageOn()" + nl + "ceTrace(\"PORTm0\")" + nl + "PortShow(\"ltm_port_pc\", PortLang())" + nl + "PortShow(\"ltm_port_tro\", PortLang())" + nl);
     if (!patched || !manual_probe_enabled()) return patched;
-    // Fit ten rows in the existing safe area. Leave other lists and dialogs alone.
-    const std::string list="<list id=\"lst_menu\" height=\"440\">";
-    if (!replace_once(s,"<list id=\"lst_menu\">",list)) return false;
-    const auto start=s.find(list), end=s.find("</list>",start);
-    if (end==s.npos) return false;
+    // Spacing is cosmetic. Keep the working menu if this revision uses a different list.
+    const auto start=s.find("<list id=\"lst_menu\"");
+    const auto open=s.find('>',start), end=s.find("</list>",open);
+    const auto load=s.find("script(mainmenuscript,PortManualLoad)");
+    if (end==s.npos || load<=open || load>=end) {
+        kz_log("manual saves: main menu patched with original spacing");
+        return true;
+    }
     std::string rows=s.substr(start,end-start);
-    const std::string height="height=\"40\" ";
-    for (auto i=rows.find("<listitem "); i!=rows.npos; i=rows.find("<listitem ",i+10+height.size()))
-        rows.insert(i+10,height);
+    if (rows.find("height=")>=open-start) rows.insert(open-start," height=\"440\"");
+    for (auto i=rows.find("<listitem "); i!=rows.npos; i=rows.find("<listitem ",i+10)) {
+        if (rows.find("height=",i)>rows.find('>',i)) rows.insert(i+10,"height=\"40\" ");
+    }
     s.replace(start,end-start,rows);
+    kz_log("manual saves: main menu patched with compact rows");
     return true;
 }
 static bool k3_pause(std::string& s) { // OPTIONS of the pause menu: PC SETTINGS last
