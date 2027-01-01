@@ -795,6 +795,8 @@ static void manual_probe_time(PPUContext& ctx, u8* base) {
                         dialog_pick(L"Manual saves",saved!=context ? L"Load from the saved campaign section." : L"Load on the saved difficulty.",{target},L"OK",L"Cancel");
                     } else {
                         probe_difficulty_code=difficulty;
+                        if (requested==1 && !probe_magazines(ctx,base,kz3_player(),false))
+                            kz_log("manual saves: no supported equipped magazine at capture");
                         probe_context=context; probe_index=index;
                         manual_probe_since=GetTickCount64(); manual_probe_disk_pending=requested;
                         const auto result=script(requested==1 ? "gGame:CreateSaveGame(); return 'queued'" :
@@ -852,6 +854,23 @@ static void game_time(PPUContext& ctx, u8* base) {
         }
     }
     ctx.r[3] = state; game_time_orig(ctx, base);
+}
+#endif
+#if KZ_GAME == 3 && defined(_WIN32)
+void manual_probe_ammo_tick(PPUContext& ctx,u8* base,u32 who) {
+    if (manual_probe_disk_pending.load()!=3) return;
+    const u32 world=manual_probe_game();
+    if (!world || world!=manual_probe_world.load() || !manual_probe_solo(ctx,false) ||
+        GetTickCount64()-manual_probe_since.load()>15000) {
+        manual_probe_disk_pending=0;
+        return;
+    }
+    if (who!=kz3_player() || !manual_probe_solo(ctx) || !kz3_mouse_for_view() ||
+        ld32(P(world+0x180))!=0) return;
+    // Make a single attempt on the first playable tick. No ongoing ammo override.
+    if (probe_loaded.size()<probe_disk_header || !probe_magazines(ctx,base,who,true))
+        kz_log("manual saves: magazine mismatch or unavailable, native counts kept");
+    manual_probe_disk_pending=0;
 }
 #endif
 void port_menu_init() {

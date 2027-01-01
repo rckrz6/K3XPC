@@ -2,7 +2,10 @@
 
 // Isolated Windows experiment. V2 stores the live level and section, separate
 // from the engine's per-session scratch file and the old PowerShell capture.
-static constexpr u32 probe_disk_capacity = 0x80000, probe_disk_header = 192;
+static constexpr u32 probe_disk_capacity = 0x80000, probe_disk_header = 224;
+// V3 appends two magazine records. Persist values only, never guest addresses.
+struct ProbeMagazine { u32 kind=0, capacity=0, loaded=0, reserve=0; };
+static ProbeMagazine probe_mags[2];
 static PPUFunc *probe_disk_world_tick_a, *probe_disk_world_tick_b;
 static std::atomic<int> probe_index{1};
 static std::string probe_context;
@@ -58,11 +61,16 @@ static bool probe_disk_snapshot(const u8* d, size_t n) {
 }
 static bool probe_disk_read(int index, std::vector<u8>& slot, std::string& context) {
     if (index < 1 || index > 5 || !probe_disk_small_file(probe_path(index),slot,probe_disk_header+probe_disk_capacity)
-        || slot.size()<probe_disk_header+64 || memcmp(slot.data()+32,"KZMSP002",8)) return false;
+        || slot.size()<192+64) return false;
+    const bool legacy=!memcmp(slot.data()+32,"KZMSP002",8);
+    if (!legacy && memcmp(slot.data()+32,"KZMSP003",8)) return false;
+    const size_t header=legacy ? 192 : probe_disk_header;
     u8 hash[32];
     if (!probe_disk_hash(slot.data()+32,slot.size()-32,hash) || memcmp(hash,slot.data(),32) ||
-        be(slot.data()+40,4)!=slot.size()-probe_disk_header || memcmp(slot.data()+52,"BCUS98234",9) ||
-        !probe_disk_snapshot(slot.data()+probe_disk_header,slot.size()-probe_disk_header)) return false;
+        be(slot.data()+40,4)!=slot.size()-header || memcmp(slot.data()+52,"BCUS98234",9) ||
+        !probe_disk_snapshot(slot.data()+header,slot.size()-header)) return false;
+    // Normalize only the verified in-memory copy for the existing restore path.
+    if (legacy) slot.insert(slot.begin()+192,32,0);
     context.assign((const char*)slot.data()+64,strnlen((const char*)slot.data()+64,128));
     return slot[61] <= 4 && probe_context_ok(context);
 }
@@ -71,7 +79,12 @@ static bool probe_write(int index,const std::vector<u8>& data) {
     if (!probe_difficulty_code || probe_difficulty_code > 4) return false;
     std::vector<u8> d(probe_disk_header+data.size());
     d[61]=probe_difficulty_code;
-    memcpy(d.data()+32,"KZMSP002",8); put(d.data()+40,4,data.size()); put(d.data()+44,8,(u64)time(nullptr));
+    memcpy(d.data()+32,"KZMSP003",8); put(d.data()+40,4,data.size()); put(d.data()+44,8,(u64)time(nullptr));
+    for (int i=0;i<2;i++) {
+        auto* out=d.data()+192+16*i;
+        const auto& m=probe_mags[i];
+        put(out,4,m.kind); put(out+4,4,m.capacity); put(out+8,4,m.loaded); put(out+12,4,m.reserve);
+    }
     memcpy(d.data()+52,"BCUS98234",9); memcpy(d.data()+64,probe_context.data(),probe_context.size());
     memcpy(d.data()+probe_disk_header,data.data(),data.size());
     if (!probe_disk_hash(d.data()+32,d.size()-32,d.data())) return false;
@@ -129,6 +142,47 @@ static u8 probe_active_difficulty() {
     const u32 mode=ld32(P(settings+12));
     return mode<4 ? static_cast<u8>(mode+1) : 0;
 }
+// Same equipped-item accessor and magazine layout used by cheats_soldier.
+// Only copy reloadable magazines. Never persist a pointer or touch grenades.
+static bool probe_magazines(PPUContext& ctx,u8* base,u32 who,bool restore) {
+    if (!restore) for(auto& mag:probe_mags) mag={};
+    if (!probe_disk_range(who,0x634) || !ld32(P(who+0x630))) return false;
+    constexpr u32 getter=0x61F8F8;
+    if (getter<kz_text_begin || getter>=kz_text_end) return false;
+    auto fn=kz_func_table[(getter-kz_text_begin)/4];
+    if (!fn) return false;
+    PPUContext c=ctx;
+    c.r[1]-=0x200; c.r[3]=who; fn(c,base);
+    const u32 item=(u32)c.r[3];
+    if (!probe_disk_range(item,0x24C) || ld32(P(item+0xF0))!=who) return false;
+    const u32 kind=ld32(P(item));
+    if (kind!=0xF5B198 && kind!=0xF5D5B0 && kind!=0xF5E2D0) return false;
+    bool found=false;
+    for(int i=0;i<2;i++) {
+        const u32 ptr=ld32(P(item+0x23C+i*12));
+        if (ptr<8 || !probe_disk_range(ptr-8,0x28)) continue;
+        const u32 mag=ptr-8, res=ld32(P(mag+0x10)), counts=ld32(P(mag+0x24));
+        if (!probe_disk_range(res,20) || !probe_disk_range(counts,20)) continue;
+        const u32 def=ld32(P(res+0x10));
+        if (!probe_disk_range(def,20) || P(def+12)[0]) continue;
+        const u32 cap=ld32(P(def+16)), loaded=ld32(P(counts+16)), reserve=ld32(P(counts+12));
+        if (!cap || cap>4096 || loaded>cap || reserve>65535) continue;
+        if (!restore) {
+            probe_mags[i]={kind,cap,loaded,reserve};
+            kz_log("manual saves: mag %d captured %u/%u reserve %u",i,loaded,cap,reserve);
+        } else {
+            const auto* m=probe_loaded.data()+192+16*i;
+            const u32 rounds=(u32)be(m+8,4), spare=(u32)be(m+12,4);
+            if (be(m,4)!=kind || be(m+4,4)!=cap || rounds>cap || spare>65535) continue;
+            // Native restore may transfer reserve into the gun or just refill it.
+            if (loaded+reserve!=rounds+spare && reserve!=spare) continue;
+            st32(P(counts+16),rounds); st32(P(counts+12),spare);
+            kz_log("manual saves: mag %d restored %u/%u reserve %u (native %u + %u)",i,rounds,cap,spare,loaded,reserve);
+        }
+        found=true;
+    }
+    return found;
+}
 static bool probe_prepare_capture(u32 manager) {
     probe_address=ld32(P(manager+0x34));
     const u32 n=ld32(P(manager+0x38));
@@ -145,7 +199,7 @@ static bool probe_prepare_capture(u32 manager) {
 static void probe_disk_tick(PPUFunc* orig, PPUContext& ctx, u8* base) {
     static thread_local bool nested = false;
     static thread_local u32 last_state = ~0u;
-    if (nested || !manual_probe_disk_pending.load()) { last_state = ~0u; orig(ctx, base); return; }
+    if (nested || !manual_probe_disk_pending.load() || manual_probe_disk_pending.load()==3) { last_state = ~0u; orig(ctx, base); return; }
     const u32 world = manual_probe_game(), manager = world + 0x17C;
     if (!world || world != manual_probe_world.load() || GetTickCount64() - manual_probe_since.load() > 15000 ||
         !manual_probe_solo(ctx, false)) {
@@ -210,7 +264,8 @@ static void probe_disk_tick(PPUFunc* orig, PPUContext& ctx, u8* base) {
         memcpy(P(at), previous.data(), previous.size());
         st32(P(manager + 0x38), old_n);
         if (state != 2) {
-            manual_probe_disk_pending = false;
+            const bool ammo=state==3 && (be(slot.data()+192,4) || be(slot.data()+208,4));
+            manual_probe_disk_pending = ammo ? 3 : 0;
             kz_log("manual save probe: disk buffer supplied (%u bytes), native state %u, previous native buffer restored; verify gameplay", n, state);
         }
     } else {
