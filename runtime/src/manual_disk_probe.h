@@ -619,6 +619,27 @@ static bool probe_same_save(u32 m) {
         probe_disk_range(probe_save_queue,sizeof probe_save_entry) &&
         !memcmp(P(probe_save_queue),probe_save_entry,sizeof probe_save_entry);
 }
+// Check the exact entry on entry to the native update. The engine may
+// advance the record in place during that call. Only carry its new bytes
+// forward while the same single save remains in the same storage.
+static bool probe_advance_save(u32 m) {
+    if (probe_same_save(m)) return true;
+    const u32 queue=ld32(P(m+12));
+    if (!probe_save_queue || ld32(P(m+8))!=1 || queue!=probe_save_queue ||
+        !probe_disk_range(queue,sizeof probe_save_entry)) {
+        kz_log("manual saves: queue storage changed %08X -> %08X",probe_save_queue,queue);
+        return false;
+    }
+    const u32 phase=ld32(P(queue)), flag=P(queue+4)[0];
+    unsigned mask=0;
+    for (unsigned i=0; i<sizeof probe_save_entry; ++i)
+        if (P(queue)[i]!=probe_save_entry[i]) mask|=1u<<i;
+    kz_log("manual saves: native queue update phase %u -> %u flag %u changed bytes %03X manager %u snapshot changed %d",
+        (unsigned)be(probe_save_entry,4),phase,flag,mask,ld32(P(m+4)),(int)!probe_unmodified(m));
+    if (phase>2 || flag || ld32(P(m+4))==1 || ld32(P(m+4))==2) return false;
+    memcpy(probe_save_entry,P(queue),sizeof probe_save_entry);
+    return true;
+}
 static void probe_fail_capture(const char* reason="manager unavailable") {
     int saving=1;
     if (manual_probe_disk_pending.compare_exchange_strong(saving,0)) {
@@ -633,7 +654,7 @@ static bool probe_settle_expired() {
     return probe_settle_ticks && (probe_settle_ticks>6 ||
         GetTickCount64()-probe_settle_start>250);
 }
-static void probe_finish_capture(PPUContext& ctx,u32 world,bool dispatch) {
+static void probe_finish_capture(PPUContext& ctx,u32 world,bool dispatch,bool updated=false) {
     if (manual_probe_disk_pending.load()!=1) return;
     if (!probe_capture_buffer(world)) { probe_fail_capture("buffer or file activity"); return; }
     const u32 m=world+0x17C, at=probe_address;
@@ -650,7 +671,9 @@ static void probe_finish_capture(PPUContext& ctx,u32 world,bool dispatch) {
             memcpy(probe_save_entry,P(queue),sizeof probe_save_entry);
             ++probe_enqueued;
         }
-        if (!probe_same_save(m)) { probe_fail_capture("queue changed"); return; }
+        if (!(updated ? probe_advance_save(m) : probe_same_save(m))) {
+            probe_fail_capture("queue identity or state changed"); return;
+        }
         if (probe_unmodified(m)) return;
     } else {
         if (probe_settle_expired()) { probe_fail_capture("snapshot deadline"); return; }
@@ -704,7 +727,7 @@ static void probe_disk_tick(PPUFunc* orig, PPUContext& ctx, u8* base) {
         const auto before=probe_enqueued;
         orig(ctx,base);
         if (before!=probe_enqueued && manual_probe_disk_pending.load()==1)
-            probe_finish_capture(ctx,manual_probe_world.load(),false);
+            probe_finish_capture(ctx,manual_probe_world.load(),false,true);
         return;
     }
     if (!manual_probe_solo(ctx, false)) {
@@ -739,12 +762,17 @@ static void probe_disk_tick(PPUFunc* orig, PPUContext& ctx, u8* base) {
             probe_finish_capture(ctx,world,false);
             orig(ctx,base); return;
         }
+        if (!queued && !probe_settle_ticks) {
+            // Do not let another request take the place of a consumed one.
+            probe_settle_start=GetTickCount64();
+            probe_settle_ticks=1;
+        }
         if (!queued && !probe_manager_idle(manager)) {
             probe_fail_capture("native reader active");
             orig(ctx,base); return;
         }
         nested=true; orig(ctx,base); nested=false;
-        probe_finish_capture(ctx,world,false);
+        probe_finish_capture(ctx,world,false,queued);
         return;
     }
     if (before_state != 2) { orig(ctx, base); return; }
