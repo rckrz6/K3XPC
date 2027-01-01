@@ -6,7 +6,7 @@ trigger normal autosaves. Keep your regular playthrough separate.
 
 ## Menus
 
-- Main menu > Load Manual Save (Alpha) starts an offline campaign load.
+- Campaign > Load Manual Save (Alpha) starts an offline campaign load.
   The saved start point must be available in solo Mission Select.
 - Pause in solo campaign and choose Manual Saves (Alpha) to save, load or delete. The five slots appear
   in the game menu. Successful writes show the slot number for two seconds.
@@ -52,7 +52,7 @@ it is visible. Separate story movies and ordinary Continue are unchanged.
 
 ## Test checklist
 
-1. From the main menu load a dated slot with a recorded difficulty.
+1. From Campaign load a dated slot with a recorded difficulty.
 2. From another mission load the same slot. Verify the position and objectives.
 3. Check that Restart Last Checkpoint and Continue still use normal checkpoints.
 4. Cancel an overwrite, restart and verify both slots. Delete only a spare.

@@ -520,11 +520,11 @@ static u32 manual_probe_game() { return 0; }
 static bool manual_probe_solo(PPUContext&, bool = true, bool = false) { return false; }
 #endif
 static const std::string manual_dialogs=R"gum(<dialog id="dlg_slots" label="MANUAL SAVES (ALPHA)" cancelable="true">
-    <dialogoption id="ms1" label="SLOT 1" value="1"/>
-    <dialogoption id="ms2" label="SLOT 2" value="2"/>
-    <dialogoption id="ms3" label="SLOT 3" value="3"/>
-    <dialogoption id="ms4" label="SLOT 4" value="4"/>
-    <dialogoption id="ms5" label="SLOT 5" value="5"/>
+    <dialogoption id="ms1" label="SLOT 1" value="slot1"/>
+    <dialogoption id="ms2" label="SLOT 2" value="slot2"/>
+    <dialogoption id="ms3" label="SLOT 3" value="slot3"/>
+    <dialogoption id="ms4" label="SLOT 4" value="slot4"/>
+    <dialogoption id="ms5" label="SLOT 5" value="slot5"/>
     <dialogoption id="ms_back" label="@key{menu_legend_back}" value="back"/>
 </dialog>
 <dialog id="dlg_slot_check" label="CONFIRM" default-focus="ms_no" cancelable="true">
@@ -532,13 +532,14 @@ static const std::string manual_dialogs=R"gum(<dialog id="dlg_slots" label="MANU
     <dialogoption id="ms_yes" label="CONFIRM" value="yes"/>
 </dialog>
 )gum";
-static std::string manual_slot_script(bool main) {
-    const std::string owner=main ? "mainmenuscript" : "optionsscript";
-    return "local msOwner = \""+owner+"\""+nl+R"lua(local msAction, msIndex
-local msState = {}
+static std::string manual_slot_script(bool campaign) {
+    const std::string owner=campaign ? "campaignscript" : "optionsscript";
+    return "global msOwner = \""+owner+"\""+nl+R"lua(global msAction = ""
+global msIndex = ""
 function PortSlots(action)
+    ceTrace("PORTjpicker")
     msAction = action
-    msIndex = nil
+    msIndex = ""
     local title = "LOAD MANUAL SAVE"
     if action == "save" then title = "SAVE GAME" end
     if action == "delete" then title = "DELETE MANUAL SAVE" end
@@ -546,28 +547,34 @@ function PortSlots(action)
     for i=1,5 do
         local row = gRoot:GetTag("ms"..i)
         local info = ceTrace("PORTjrow"..i)
-        msState[i] = string.sub(info,1,1)
+        local state = string.sub(info,1,1)
         row:SetAttribute("label",string.sub(info,2))
-        row:SetEnabled(msState[i] == "V" or (action == "save" and (msState[i] == "E" or msState[i] == "X")))
+        row:SetEnabled(state == "V" or (action == "save" and (state == "E" or state == "X")))
     end
+    ceTrace("PORTjready")
     gMenu:DoAction("dialog(dlg_slots, "..msOwner..", PortSlotClose)")
 end
 function PortSlotRun()
-    if not msIndex then return end
+    if msIndex == "" then return end
     local command = msAction..msIndex
-    msIndex = nil
+    msIndex = ""
     if ceTrace("PORTj"..command) == "1" then
-)lua"+(main ? "        gMenu:DoAction(\"open(file:///campaign/campaignlobby.gum)\")" : "        BackToGame()")+nl+R"lua(    end
+)lua"+(campaign ? "        PortLaunchManual()" : "        BackToGame()")+nl+R"lua(    end
 end
 function PortSlotClose(e)
     e:SetHandled(true)
+    ceTrace("PORTjclosed")
     local value = e:GetSender():GetValue()
-    msIndex = nil
+    msIndex = ""
+    local index = ""
     for i=1,5 do
-        if value == tostring(i) then msIndex = i end
+        if value == ("slot"..i) then index = ""..i end
     end
-    if not msIndex or (msAction ~= "save" and msState[msIndex] ~= "V") then return end
-    if msAction == "main" or (msAction == "save" and msState[msIndex] == "E") then
+    if index == "" then return end
+    local state = ceTrace("PORTjstate"..index)
+    if state ~= "V" and not (msAction == "save" and (state == "E" or state == "X")) then return end
+    msIndex = index
+    if msAction == "campaign" or (msAction == "save" and state == "E") then
         PortSlotRun()
         return
     end
@@ -587,7 +594,7 @@ function PortSlotClose(e)
 end
 function PortSlotConfirm(e)
     e:SetHandled(true)
-    if e:GetSender():GetValue() == "yes" then PortSlotRun() else msIndex = nil end
+    if e:GetSender():GetValue() == "yes" then PortSlotRun() else msIndex = "" end
 end
 )lua";
 }
@@ -645,7 +652,8 @@ static bool k3_manual_lobby(std::string& s) {
     const std::string focus="\t\t\tOnFocusChange()"+nl;
     // Follow campaignlevelselect, campaignmissionselect and campaigndifficulty.
     // A native Continue may reuse a different checkpoint in this same level.
-    const std::string route=R"lua(if ceTrace("PORTjlaunch") == "1" then
+    const std::string route=R"lua(function PortLaunchManual()
+if ceTrace("PORTjlaunch") == "1" then
     local data = gRoot:GetTag("levels")
     local level = 0 + ceTrace("PORTjlevel")
     local node = 0 + ceTrace("PORTjnode")
@@ -687,28 +695,34 @@ static bool k3_manual_lobby(std::string& s) {
         end
     end
 end
+end
 )lua";
-    return replace_once(s,focus,focus+route);
+    // Both a chosen slot and a pending cross-mission restore launch here.
+    const std::string select="<listitem id=\"ltm_select\"";
+    const std::string row="<listitem id=\"ltm_manual_load\" label=\"LOAD MANUAL SAVE (ALPHA)\" onaccept=\"script(campaignscript,PortManualLoad)\"/>"+nl;
+    const std::string info=R"lua(elseif (selected_item == "ltm_manual_load") then
+                gRoot:GetTag("txt_info_header"):SetValue("MANUAL SAVES (ALPHA)")
+                gRoot:GetTag("txt_info"):SetValue("Load a solo campaign slot. Continue uses the normal checkpoint. Magazines may refill and bodies may disappear.")
+            )lua";
+    const std::string select_info="elseif (selected_item == \"ltm_select\") then";
+    const std::string on="function OnPageOn()";
+    const std::string script=route+manual_slot_script(true)+
+        "function PortManualLoad()"+nl+"    PortSlots(\"campaign\")"+nl+"end"+nl;
+    const std::string data="<data id=\"login\"";
+    const bool ok=replace_once(s,select,row+select) &&
+        replace_once(s,data,manual_dialogs+data) &&
+        replace_once(s,select_info,info+select_info) &&
+        replace_once(s,on,script+on) &&
+        replace_once(s,focus,focus+"\t\t\tPortLaunchManual()"+nl);
+    kz_log("manual saves: campaign slot menu %s",ok ? "patched" : "unchanged");
+    return ok;
 }
 static bool k3_main(std::string& s) { // the main menu: PC SETTINGS and TROPHIES below OPTIONS
     const std::string opt = "<listitem label=\"@key{menu_options}\" onaccept=\"open(file:///common/mainsettings.gum)\"/>" + nl;
     if (manual_probe_enabled()) {
         const std::string enter="gMenu:DoAction(\"open(file:///campaign/campaignlobby.gum)\")";
         const std::string tail="gRoot:GetTag(\"dopt_control_ok_mc\"):SetEnabled(false)"+nl+"\t\t\tend"+nl;
-        // Campaign markup varies by update. Fall back to the known Options anchor.
-        const auto options=s.find(opt);
-        if (options==s.npos) return false;
-        const auto campaign=s.find("label=\"@key{menu_campaign}\"");
-        const auto next=campaign<options ? s.find("<listitem ",campaign) : s.npos;
-        const bool after_campaign=next<options && s.find("</list>",campaign)>options;
-        s.insert(after_campaign ? next : options,
-            "<listitem label=\"LOAD MANUAL SAVE (ALPHA)\" onaccept=\"script(mainmenuscript,PortManualLoad)\"/>"+nl);
-        const auto dialog=s.find("<dialog ");
-        if (dialog==s.npos) return false;
-        s.insert(dialog,manual_dialogs);
-        if (!replace_once(s,"function LoadCampaign()",manual_slot_script(true)+
-                "function PortManualLoad()"+nl+"PortSlots(\"main\")"+nl+"end"+nl+"function LoadCampaign()") ||
-            s.find(tail)==s.npos) return false;
+        // Only handle the automatic return from a cross-mission pause load.
         const auto pos=s.find(tail,s.find("function OnPageOn()"));
         if (pos==s.npos || pos>=s.find("function Login(event)")) return false;
         s.insert(pos+tail.size(),"if ceTrace(\"PORTjreturn\") == \"1\" then "+enter+" end"+nl);
@@ -716,23 +730,7 @@ static bool k3_main(std::string& s) { // the main menu: PC SETTINGS and TROPHIES
     const bool patched=replace_once(s, opt, opt + k3_items("ltm_port_pc", "PC SETTINGS", (std::string("open(") + k3_pc_page + ")").c_str(), "") + k3_items("ltm_port_tro", "TROPHIES", (std::string("open(") + k3_tro_page + ")").c_str(), ""))
         && k3_quit(s, "mainmenuscript", "", "<listitem label=\"@key{menu_credits}\" onaccept=\"open(file:///campaign/endcreditsmain.gum)\"/>" + nl, "\t<data id=\"login\" src=\"object://login\" ondatachanged=\"script(mainmenuscript, LoginCallback)\"/>" + nl)
         && replace_once(s, "\t\tfunction OnPageOn()" + nl, "\t\tfunction OnPageOn()" + nl + "ceTrace(\"PORTm0\")" + nl + "PortShow(\"ltm_port_pc\", PortLang())" + nl + "PortShow(\"ltm_port_tro\", PortLang())" + nl);
-    if (!patched || !manual_probe_enabled()) return patched;
-    // Spacing is cosmetic. Keep the working menu if this revision uses a different list.
-    const auto start=s.find("<list id=\"lst_menu\"");
-    const auto open=s.find('>',start), end=s.find("</list>",open);
-    const auto load=s.find("script(mainmenuscript,PortManualLoad)");
-    if (end==s.npos || load<=open || load>=end) {
-        kz_log("manual saves: main menu patched with original spacing");
-        return true;
-    }
-    std::string rows=s.substr(start,end-start);
-    if (rows.find("height=")>=open-start) rows.insert(open-start," height=\"490\"");
-    for (auto i=rows.find("<listitem "); i!=rows.npos; i=rows.find("<listitem ",i+10)) {
-        if (rows.find("height=",i)>rows.find('>',i)) rows.insert(i+10,"height=\"35\" ");
-    }
-    s.replace(start,end-start,rows);
-    kz_log("manual saves: main menu patched with compact rows");
-    return true;
+    return patched;
 }
 static bool k3_pause(std::string& s) { // OPTIONS of the pause menu: PC SETTINGS last
     const std::string last = "label=\"@key{menu_controller_move}\" onaccept=\"open(file:///common/movesettings.gum)\" enabled=\"@data{settings:controller/show_move_settings/text()}\" />" + nl;

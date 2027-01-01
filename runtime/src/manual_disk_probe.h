@@ -178,6 +178,10 @@ static bool probe_begin(int index, ManualRoute stage) {
 static std::string probe_menu(PPUContext& ctx,const char* op) {
     if (!manual_probe_installed) return "0";
     const auto stage=probe_stage_now();
+    if (!strcmp(op,"picker") || !strcmp(op,"ready") || !strcmp(op,"closed")) {
+        kz_log("manual saves: slot picker %s",op);
+        return "1";
+    }
     if (!strcmp(op,"skip")) {
         if (stage!=ManualRoute::Waiting || !probe_skip_once.exchange(false)) return "0";
         manual_cover_until=probe_until.load();
@@ -231,7 +235,13 @@ static std::string probe_menu(PPUContext& ctx,const char* op) {
         const int index=cmd.back()-'0';
         const auto verb=cmd.substr(0,cmd.size()-1);
         if (verb=="row") return probe_row(index);
-        if (verb=="main") return probe_begin(index,ManualRoute::Lobby) ? "1":"0";
+        if (verb=="state") {
+            const auto row=probe_row(index);
+            kz_log("manual saves: selected slot %d state %c",index,row[0]);
+            return row.substr(0,1);
+        }
+        kz_log("manual saves: %s requested",op);
+        if (verb=="campaign") return probe_begin(index,ManualRoute::Lobby) ? "1":"0";
         if (!manual_probe_solo(ctx) || !kz3_player() || !kz3_soldier()) return "0";
         const auto row=probe_row(index);
         if (verb=="delete") {
