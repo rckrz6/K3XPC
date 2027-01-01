@@ -519,6 +519,78 @@ static bool manual_probe_solo(PPUContext&, bool gameplay = true, bool report = f
 static u32 manual_probe_game() { return 0; }
 static bool manual_probe_solo(PPUContext&, bool = true, bool = false) { return false; }
 #endif
+static const std::string manual_dialogs=R"gum(<dialog id="dlg_slots" label="MANUAL SAVES (ALPHA)" cancelable="true">
+    <dialogoption id="ms1" label="SLOT 1" value="1"/>
+    <dialogoption id="ms2" label="SLOT 2" value="2"/>
+    <dialogoption id="ms3" label="SLOT 3" value="3"/>
+    <dialogoption id="ms4" label="SLOT 4" value="4"/>
+    <dialogoption id="ms5" label="SLOT 5" value="5"/>
+    <dialogoption id="ms_back" label="@key{menu_legend_back}" value="back"/>
+</dialog>
+<dialog id="dlg_slot_check" label="CONFIRM" default-focus="ms_no" cancelable="true">
+    <dialogoption id="ms_no" label="@key{menu_legend_back}" value="back"/>
+    <dialogoption id="ms_yes" label="CONFIRM" value="yes"/>
+</dialog>
+)gum";
+static std::string manual_slot_script(bool main) {
+    const std::string owner=main ? "mainmenuscript" : "optionsscript";
+    return "local msOwner = \""+owner+"\""+nl+R"lua(local msAction, msIndex
+local msState = {}
+function PortSlots(action)
+    msAction = action
+    msIndex = nil
+    local title = "LOAD MANUAL SAVE"
+    if action == "save" then title = "SAVE GAME" end
+    if action == "delete" then title = "DELETE MANUAL SAVE" end
+    gRoot:GetTag("dlg_slots"):SetAttribute("label",title.." (ALPHA)")
+    for i=1,5 do
+        local row = gRoot:GetTag("ms"..i)
+        local info = ceTrace("PORTjrow"..i)
+        msState[i] = string.sub(info,1,1)
+        row:SetAttribute("label",string.sub(info,2))
+        row:SetEnabled(msState[i] == "V" or (action == "save" and (msState[i] == "E" or msState[i] == "X")))
+    end
+    gMenu:DoAction("dialog(dlg_slots, "..msOwner..", PortSlotClose)")
+end
+function PortSlotRun()
+    if not msIndex then return end
+    local command = msAction..msIndex
+    msIndex = nil
+    if ceTrace("PORTj"..command) == "1" then
+)lua"+(main ? "        gMenu:DoAction(\"open(file:///campaign/campaignlobby.gum)\")" : "        BackToGame()")+nl+R"lua(    end
+end
+function PortSlotClose(e)
+    e:SetHandled(true)
+    local value = e:GetSender():GetValue()
+    msIndex = nil
+    for i=1,5 do
+        if value == tostring(i) then msIndex = i end
+    end
+    if not msIndex or (msAction ~= "save" and msState[msIndex] ~= "V") then return end
+    if msAction == "main" or (msAction == "save" and msState[msIndex] == "E") then
+        PortSlotRun()
+        return
+    end
+    local msg = "LOAD SLOT "..msIndex.."? UNSAVED PROGRESS WILL BE LOST."
+    local verb = "LOAD"
+    if msAction == "save" then
+        msAction = "replace"
+        msg = "REPLACE THE SAVE IN SLOT "..msIndex.."?"
+        verb = "REPLACE"
+    elseif msAction == "delete" then
+        msg = "MOVE SLOT "..msIndex.." TO THE RECYCLE BIN?"
+        verb = "DELETE"
+    end
+    gRoot:GetTag("dlg_slot_check"):SetAttribute("label",msg)
+    gRoot:GetTag("ms_yes"):SetAttribute("label",verb)
+    gMenu:DoAction("dialog(dlg_slot_check, "..msOwner..", PortSlotConfirm)")
+end
+function PortSlotConfirm(e)
+    e:SetHandled(true)
+    if e:GetSender():GetValue() == "yes" then PortSlotRun() else msIndex = nil end
+end
+)lua";
+}
 static bool k3_campaign_pause(std::string& s) { // The game quits when its fade is over (FadeDone). Closing the menu before that, with circle or START, left the game going with its sound faded: not while it fades
     const std::string quit = "<listitem class=\"campoptions\" label=\"@key{menu_quit}\" value=\"OnQuitClose\" onaccept=\"script(optionsscript,OpenDialog)\" />" + nl;
     if (!(k3_quit(s, "optionsscript", "campoptions", quit, "")
@@ -542,7 +614,7 @@ function PortManualClose(e)
     e:SetHandled(true)
     local op = e:GetSender():GetValue()
     if op == "save" or op == "load" or op == "delete" then
-        if ceTrace("PORTj"..op) == "1" then BackToGame() end
+        PortSlots(op)
     end
 end
 function PortCancelLoad()
@@ -556,8 +628,8 @@ gRoot:GetTag("ltm_port_manual"):SetVisible(visible and not waiting)
 gRoot:GetTag("ltm_port_manual"):SetEnabled(ceTrace("PORTjallowed") == "1")
 gRoot:GetTag("ltm_port_cancel"):SetVisible(visible and waiting)
 )lua";
-    const bool added=replace_once(s,quit,items+quit) && replace_once(s,on,actions+on+init)
-        && replace_once(s,k3_ask,dialog+k3_ask);
+    const bool added=replace_once(s,quit,items+quit) && replace_once(s,on,manual_slot_script(false)+actions+on+init)
+        && replace_once(s,k3_ask,manual_dialogs+dialog+k3_ask);
     kz_log("manual save probe: campaign pause page %s", added ? "patched" : "not patched");
     return added;
 }
@@ -631,8 +703,11 @@ static bool k3_main(std::string& s) { // the main menu: PC SETTINGS and TROPHIES
         const bool after_campaign=next<options && s.find("</list>",campaign)>options;
         s.insert(after_campaign ? next : options,
             "<listitem label=\"LOAD MANUAL SAVE (ALPHA)\" onaccept=\"script(mainmenuscript,PortManualLoad)\"/>"+nl);
-        if (!replace_once(s, "function LoadCampaign()", "function PortManualLoad()"+nl+
-                "if ceTrace(\"PORTjmain\") == \"1\" then "+enter+" end"+nl+"end"+nl+"function LoadCampaign()") ||
+        const auto dialog=s.find("<dialog ");
+        if (dialog==s.npos) return false;
+        s.insert(dialog,manual_dialogs);
+        if (!replace_once(s,"function LoadCampaign()",manual_slot_script(true)+
+                "function PortManualLoad()"+nl+"PortSlots(\"main\")"+nl+"end"+nl+"function LoadCampaign()") ||
             s.find(tail)==s.npos) return false;
         const auto pos=s.find(tail,s.find("function OnPageOn()"));
         if (pos==s.npos || pos>=s.find("function Login(event)")) return false;
@@ -651,9 +726,9 @@ static bool k3_main(std::string& s) { // the main menu: PC SETTINGS and TROPHIES
         return true;
     }
     std::string rows=s.substr(start,end-start);
-    if (rows.find("height=")>=open-start) rows.insert(open-start," height=\"440\"");
+    if (rows.find("height=")>=open-start) rows.insert(open-start," height=\"490\"");
     for (auto i=rows.find("<listitem "); i!=rows.npos; i=rows.find("<listitem ",i+10)) {
-        if (rows.find("height=",i)>rows.find('>',i)) rows.insert(i+10,"height=\"40\" ");
+        if (rows.find("height=",i)>rows.find('>',i)) rows.insert(i+10,"height=\"35\" ");
     }
     s.replace(start,end-start,rows);
     kz_log("manual saves: main menu patched with compact rows");
@@ -843,7 +918,7 @@ static void hook_trace(u32 entry, u32 name, u32 stub) { // entry: {name, descrip
 }
 #if KZ_GAME == 3
 #ifdef _WIN32
-namespace rsx { void show_manual_save(int slot); }
+namespace rsx { void show_manual_notice(int slot); }
 #include "manual_disk_probe.h"
 #endif
 // Use only the two fixed calls, on the level scripting thread, not the pause-menu Lua state.
@@ -854,6 +929,9 @@ static void manual_probe_time(PPUContext& ctx, u8* base) {
     if (manual_probe_disk_pending.load() &&
         (GetTickCount64() - manual_probe_since.load() > 15000 || manual_probe_world.load() != manual_probe_game())) {
         manual_probe_disk_pending = false;
+#ifdef _WIN32
+        manual_cover_until=0;
+#endif
         kz_log("manual save probe: disk load expired before native restore");
     }
     const u32 state = (u32)ctx.r[3], top = state + 8, bottom = state + 12;
@@ -900,6 +978,9 @@ static void manual_probe_time(PPUContext& ctx, u8* base) {
     if (!inside && requested) {
         if (GetTickCount64() - manual_probe_since.load() > 5000 || manual_probe_world.load() != manual_probe_game()) {
             manual_probe_request = 0;
+#ifdef _WIN32
+            if (requested==2) manual_cover_until=0;
+#endif
             kz_log("manual save probe: cancelled (no safe gameplay tick or level changed): game=%d input=%d player=%d soldier=%d film=%d quiet=%llu stack-empty=%d",
                 (int)kz3_in_game(), (int)kz3_mouse_for_view(), (int)(kz3_player()!=0), (int)(kz3_soldier()!=0), (int)kz3_film_on(),
                 (unsigned long long)fs_archive_quiet_ms(), (int)(guest_mapped(top) && guest_mapped(bottom) && ld32(P(top)) == ld32(P(bottom))));
@@ -940,38 +1021,44 @@ static void manual_probe_time(PPUContext& ctx, u8* base) {
                     kz_log("manual saves: current level and section %.160s",context.c_str());
                     if (!probe_context_ok(context)) {
                         kz_log("manual saves: unavailable section identifier");
-                        dialog_pick(L"Manual saves (Alpha)",L"Cannot identify the current campaign section. No changes were made.",{L"Return to game"},L"OK",L"Cancel");
+                        rsx::show_manual_notice(requested==1 ? 7 : 8);
                     } else if (requested==1 && !difficulty) {
-                        dialog_pick(L"Manual saves (Alpha)",L"Cannot read campaign difficulty. Slot left unchanged.",{L"Return to game"},L"OK",L"Cancel");
+                        rsx::show_manual_notice(requested==1 ? 7 : 8);
                     } else if (requested==1 && !probe_prepare_capture(manager)) {
                         kz_log("manual saves: no valid checkpoint to preserve");
-                        dialog_pick(L"Manual saves (Alpha)",L"Cannot safely preserve the current checkpoint. Your slot was left unchanged.",{L"Return to game"},L"OK",L"Cancel");
+                        rsx::show_manual_notice(requested==1 ? 7 : 8);
                     } else if (requested==2 && (!probe_disk_read(index,probe_loaded,saved) || (arriving && probe_loaded!=probe_target))) {
-                        dialog_pick(L"Manual saves (Alpha)",L"Slot missing or unreadable.",{L"Return to game"},L"OK",L"Cancel");
+                        rsx::show_manual_notice(requested==1 ? 7 : 8);
                     } else if (requested==2 && (saved!=context || (probe_loaded[61] && probe_loaded[61]!=difficulty))) {
                         kz_log("manual saves: slot needs %.128s difficulty code %u",saved.c_str(),(unsigned)probe_loaded[61]);
-                        const auto target=widen(saved)+L"   "+probe_difficulty_label(probe_loaded[61]);
-                        if (arriving) {
-                            dialog_pick(L"Manual saves (Alpha)",L"Section or difficulty mismatch. Manual restore cancelled.",{target},L"OK",L"Cancel");
-                        } else if (dialog_pick(L"Manual saves (Alpha)",L"Leave this mission? Unsaved progress will be lost.",{target},L"Load",L"Cancel")==0 &&
-                                   probe_begin(index,ManualRoute::Returning)) {
-                            if (script("gGame:QuitGame(); return 'queued'")!="queued") {
-                                probe_route=ManualRoute::Idle;
-                                dialog_pick(L"Manual saves (Alpha)",L"Quit to the main menu and choose Load Manual Save.",{target},L"OK",L"Cancel");
-                            }
+                        // The native slot dialog already confirmed leaving gameplay.
+                        if (arriving || !probe_begin(index,ManualRoute::Returning)) {
+                            rsx::show_manual_notice(8);
+                        } else if (script("gGame:QuitGame(); return 'queued'")!="queued") {
+                            probe_route=ManualRoute::Idle;
+                            rsx::show_manual_notice(8);
                         }
                     } else if (requested==2 && !probe_can_restore(manager)) {
                         kz_log("manual saves: active checkpoint incompatible with slot %d",index);
-                        dialog_pick(L"Manual saves (Alpha)",L"Checkpoint unavailable or incompatible with this slot. Load cancelled.",{L"Return to game"},L"OK",L"Cancel");
+                        rsx::show_manual_notice(requested==1 ? 7 : 8);
                     } else {
                         probe_difficulty_code=difficulty;
                         probe_context=context; probe_index=index;
+                        if (requested==2) {
+                            manual_cover_until=GetTickCount64()+15000;
+                            kz_log("manual saves: covering slot %d restore",index);
+                        }
                         manual_probe_since=GetTickCount64(); manual_probe_disk_pending=requested;
                         const auto result=script(requested==1 ? "gGame:CreateSaveGame(); return 'queued'" :
                             "gGame:LoadSaveGame(); return 'queued'");
-                        if (result!="queued") { manual_probe_disk_pending=0; kz_log("manual saves: script failed %.160s",result.c_str()); }
+                        if (result!="queued") { manual_probe_disk_pending=0; rsx::show_manual_notice(requested==1 ? 7 : 8); kz_log("manual saves: script failed %.160s",result.c_str()); }
                     }
-                } else kz_log("manual saves: native save manager busy");
+                } else {
+                    kz_log("manual saves: native save manager busy");
+                    rsx::show_manual_notice(requested==1 ? 7 : 8);
+                }
+                if (requested==2 && !manual_probe_disk_pending.load() && probe_route.load()==ManualRoute::Idle)
+                    manual_cover_until=0;
 #endif
                 inside = false;
             }

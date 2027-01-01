@@ -8,13 +8,13 @@ static std::atomic<int> probe_index{1};
 static std::string probe_context;
 // Byte 61 was zero-filled in V2. Reserve zero for legacy slots.
 static u8 probe_difficulty_code;
-static constexpr const wchar_t* probe_difficulty_label(unsigned code) {
+static constexpr const char* probe_difficulty_label(unsigned code) {
     switch (code) {
-        case 1: return L"Recruit";
-        case 2: return L"Trooper";
-        case 3: return L"Veteran";
-        case 4: return L"Elite";
-        default: return L"Difficulty unknown";
+        case 1: return "Recruit";
+        case 2: return "Trooper";
+        case 3: return "Veteran";
+        case 4: return "Elite";
+        default: return "Difficulty unknown";
     }
 }
 static std::vector<u8> probe_loaded;
@@ -96,33 +96,26 @@ static bool probe_write(int index,const std::vector<u8>& data) {
     std::filesystem::create_directories(path.parent_path(),ec);
     return !ec && replace_file(path,d.data(),d.size());
 }
-static int probe_pick(int action) {
-    std::vector<std::wstring> rows;
-    bool valid[5]={}, exists[5]={};
-    for (int i=0;i<5;i++) {
-        std::vector<u8> slot; std::string section;
-        std::error_code ec; exists[i]=std::filesystem::exists(probe_path(i+1),ec);
-        if (ec) return -1;
-        valid[i]=probe_disk_read(i+1,slot,section);
-        std::wstring label=L"Slot "+std::to_wstring(i+1)+L"   ";
-        if (valid[i]) {
-            time_t ts=(time_t)be(slot.data()+44,8); struct tm local{}; wchar_t stamp[40]={};
-            if (!localtime_s(&local,&ts)) wcsftime(stamp,40,L"%Y-%m-%d %H:%M",&local);
-            label+=std::wstring(stamp)+L"   "+widen(section);
-            label+=L"   ";
-            label+=probe_difficulty_label(slot[61]);
-        } else label+=exists[i]?L"Unreadable":L"Empty";
-        rows.push_back(label);
-    }
-    const int i=dialog_pick(L"Manual saves (Alpha)",L"Solo only. Magazines may refill and bodies may disappear.",rows,
-        action==1?L"Save":action==2?L"Load":L"Delete",L"Cancel");
-    if(i<0 || i>=5 || (action!=1 && !valid[i])) return -1;
-    if((action==1 && exists[i]) || action==3) {
-        if(dialog_pick(L"Manual saves (Alpha)",action==1?L"Replace this manual save?":L"Move this save to the Recycle Bin?",
-            {rows[i]},action==1?L"Replace":L"Delete",L"Cancel")!=0) return -1;
-    }
-    if(action==3) { bool ok=recycle(probe_path(i+1)); kz_log("manual saves: recycle slot %d result %d",i+1,(int)ok); return -1; }
-    return i+1;
+// First character encodes availability for the native menu. No save bytes
+// or unchecked strings are interpreted as menu markup or Lua.
+static std::string probe_row(int index) {
+    const std::string prefix="SLOT "+std::to_string(index)+"   ";
+    std::error_code ec;
+    const bool exists=std::filesystem::exists(probe_path(index),ec);
+    if (ec) return "!"+prefix+"UNAVAILABLE";
+    if (!exists) return "E"+prefix+"EMPTY";
+    std::vector<u8> slot;
+    std::string section;
+    if (!probe_disk_read(index,slot,section)) return "X"+prefix+"UNREADABLE";
+    section.erase(0,section.find('|')+1);
+    if (section.compare(0,8,"Section_")==0) section.erase(0,8);
+    for (char& c:section) if (c=='_') c=' ';
+    if (section.size()>22) section=section.substr(0,19)+"...";
+    time_t ts=(time_t)be(slot.data()+44,8);
+    struct tm local{};
+    char stamp[24]={};
+    if (!localtime_s(&local,&ts)) strftime(stamp,sizeof stamp,"%m/%d %H:%M",&local);
+    return "V"+prefix+section+"   "+probe_difficulty_label(slot[61])+"   "+stamp;
 }
 static bool probe_disk_range(u32 at, u32 n) {
     if (at < 0x10000 || !n || (u64)at + n > 0x40000000ull) return false;
@@ -161,7 +154,7 @@ static ManualRoute probe_stage_now() {
     auto stage=probe_route.load();
     if (stage!=ManualRoute::Idle && GetTickCount64()>probe_until.load() &&
         probe_route.compare_exchange_strong(stage,ManualRoute::Idle))
-        kz_log("manual saves: cancelled expired campaign transition");
+        { manual_cover_until=0; kz_log("manual saves: cancelled expired campaign transition"); }
     return probe_route.load();
 }
 static bool probe_launch_ok(const std::vector<u8>& d) {
@@ -171,8 +164,7 @@ static bool probe_launch_ok(const std::vector<u8>& d) {
 static bool probe_begin(int index, ManualRoute stage) {
     std::string context;
     if (!probe_disk_read(index,probe_target,context) || !probe_launch_ok(probe_target)) {
-        dialog_pick(L"Manual saves (Alpha)",L"Missing difficulty or unsupported launch data. Load in the original section.",
-            {L"Return"},L"OK",L"Cancel");
+        rsx::show_manual_notice(8);
         return false;
     }
     manual_selected_slot=index;
@@ -188,7 +180,7 @@ static std::string probe_menu(PPUContext& ctx,const char* op) {
     const auto stage=probe_stage_now();
     if (!strcmp(op,"skip")) {
         if (stage!=ManualRoute::Waiting || !probe_skip_once.exchange(false)) return "0";
-        manual_cover_until=GetTickCount64()+6000;
+        manual_cover_until=probe_until.load();
         kz_log("manual saves: loading complete, skipping campaign loading movie");
         return "1";
     }
@@ -207,6 +199,7 @@ static std::string probe_menu(PPUContext& ctx,const char* op) {
     }
     if (!strcmp(op,"waiting")) return stage==ManualRoute::Waiting ? "1":"0";
     if (!strcmp(op,"cancel")) {
+        manual_cover_until=0;
         auto expected=ManualRoute::Waiting;
         if (probe_route.compare_exchange_strong(expected,ManualRoute::Idle))
             kz_log("manual saves: user cancelled pending restore from pause");
@@ -222,31 +215,44 @@ static std::string probe_menu(PPUContext& ctx,const char* op) {
             kz_log("manual saves: selected campaign level %u node %u difficulty code %u",level,node,(unsigned)probe_target[61]);
             probe_skip_once=true;
             probe_stage(ManualRoute::Waiting,120000);
+            manual_cover_until=probe_until.load();
             return "1";
         }
         if (!strcmp(op,"failed")) {
             probe_route=ManualRoute::Idle;
             kz_log("manual saves: unavailable campaign level %u node %u",level,node);
-            dialog_pick(L"Manual saves (Alpha)",L"Saved start point unavailable. Check Mission Select.",
-                {L"Return to campaign menu"},L"OK",L"Cancel");
+            rsx::show_manual_notice(8);
             return "0";
         }
     }
     if (stage!=ManualRoute::Idle || manual_probe_request.load() || manual_probe_disk_pending.load()) return "0";
-    if (!strcmp(op,"main")) {
-        const int slot=probe_pick(2);
-        return slot>0 && probe_begin(slot,ManualRoute::Lobby) ? "1":"0";
+    const std::string_view cmd(op);
+    if (!cmd.empty() && cmd.back()>='1' && cmd.back()<='5') {
+        const int index=cmd.back()-'0';
+        const auto verb=cmd.substr(0,cmd.size()-1);
+        if (verb=="row") return probe_row(index);
+        if (verb=="main") return probe_begin(index,ManualRoute::Lobby) ? "1":"0";
+        if (!manual_probe_solo(ctx) || !kz3_player() || !kz3_soldier()) return "0";
+        const auto row=probe_row(index);
+        if (verb=="delete") {
+            const bool ok=row[0]=='V' && recycle(probe_path(index));
+            kz_log("manual saves: recycle slot %d result %d",index,(int)ok);
+            rsx::show_manual_notice(ok ? 6 : 7);
+            return "0";
+        }
+        const int action=verb=="load" ? 2 : (verb=="save" || verb=="replace") ? 1 : 0;
+        if (!action || row[0]=='!' || (verb=="save" && row[0]!='E') || (action==2 && row[0]!='V')) {
+            rsx::show_manual_notice(7);
+            return "0";
+        }
+        manual_selected_slot=index;
+        manual_probe_world=manual_probe_game(); manual_probe_since=GetTickCount64();
+        if (action==2) manual_cover_until=GetTickCount64()+5000;
+        manual_probe_request=action;
+        return "1";
     }
-    if (!manual_probe_solo(ctx) || !kz3_player() || !kz3_soldier()) return "0";
-    if (!strcmp(op,"allowed")) return "1";
-    const int action=!strcmp(op,"save") ? 1 : !strcmp(op,"load") ? 2 : !strcmp(op,"delete") ? 3 : 0;
-    if (!action) return "0";
-    const int slot=probe_pick(action);
-    if (slot<=0 || action==3 || !manual_probe_solo(ctx)) return "0";
-    manual_selected_slot=slot;
-    manual_probe_world=manual_probe_game(); manual_probe_since=GetTickCount64();
-    manual_probe_request=action;
-    return "1";
+    if (!strcmp(op,"allowed") && manual_probe_solo(ctx) && kz3_player() && kz3_soldier()) return "1";
+    return "0";
 }
 static bool probe_can_restore(u32 manager) {
     const u32 at=ld32(P(manager+0x34)), n=ld32(P(manager+0x38));
@@ -282,6 +288,8 @@ static void probe_disk_tick(PPUFunc* orig, PPUContext& ctx, u8* base) {
     if (!world || world != manual_probe_world.load() || GetTickCount64() - manual_probe_since.load() > 15000 ||
         !manual_probe_solo(ctx, false)) {
         manual_probe_disk_pending = false;
+        manual_cover_until=0;
+        rsx::show_manual_notice(8);
         kz_log("manual save probe: disk load cancelled (world/mode/time changed)"); orig(ctx, base); return;
     }
     if (!probe_disk_range(manager, 0x44) || ld32(P(manager)) != 0x00F39640) {
@@ -314,7 +322,7 @@ static void probe_disk_tick(PPUFunc* orig, PPUContext& ctx, u8* base) {
         memcpy(P(at),previous.data(),old_n); st32(P(manager+0x38),old_n);
         const int index=probe_index.load();
         const bool ok=!data.empty() && probe_write(index,data);
-        if (ok) rsx::show_manual_save(index);
+        rsx::show_manual_notice(ok ? index : 7);
         kz_log("manual saves: slot %d %s, %u bytes, %s, previous checkpoint buffer restored",
             index,ok?"written":"capture failed",n,probe_context.c_str());
         manual_probe_disk_pending=0; return;
@@ -327,6 +335,8 @@ static void probe_disk_tick(PPUFunc* orig, PPUContext& ctx, u8* base) {
     if (slot.size() < probe_disk_header+64 || !probe_disk_range(at, probe_disk_capacity) ||
         !probe_matches_checkpoint(slot.data()+probe_disk_header,slot.size()-probe_disk_header,P(at),old_n)) {
         manual_probe_disk_pending = false;
+        manual_cover_until=0;
+        rsx::show_manual_notice(8);
         kz_log("manual save probe: disk restore rejected at native read (integrity/checkpoint/buffer mismatch); stock restore proceeds");
         orig(ctx, base); return;
     }
@@ -350,6 +360,8 @@ static void probe_disk_tick(PPUFunc* orig, PPUContext& ctx, u8* base) {
         }
     } else {
         manual_probe_disk_pending = false;
+        manual_cover_until=0;
+        rsx::show_manual_notice(8);
         kz_log("manual save probe: world changed during disk load; old guest buffer no longer safe to access; verify gameplay");
     }
 }

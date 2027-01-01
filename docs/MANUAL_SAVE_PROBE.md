@@ -9,8 +9,8 @@ trigger normal autosaves. Keep your regular playthrough separate.
 - Main menu > Load Manual Save (Alpha) starts an offline campaign load.
   The saved start point must be available in solo Mission Select.
 - Pause in solo campaign and choose Manual Saves (Alpha) to save, load or delete. The five slots appear
-  in a Windows picker. Wait for gameplay to resume, then reopen the picker
-  and verify the timestamp before quitting.
+  in the game menu. Successful writes show the slot number for two seconds.
+  Overwrite and delete require confirmation. Back cancels.
 - Continue and Restart Last Checkpoint still use the game's checkpoint.
   The separate files are manual_saves/campaign-1.kzs through campaign-5.kzs.
   Loading another mission discards unsaved progress after confirmation.
@@ -45,9 +45,9 @@ loading. This is not a frame-by-frame recording of the running process.
 ## Loading movies
 
 Manual mission launches request a skip once the native loading page
-reports that loading has finished. The movie can still play while the
-level streams in. A temporary screen hides the checkpoint transition
-for up to six seconds. Gamepad actions except Start are suppressed while
+reports that loading has finished. A loading screen covers manual restores even when no
+movie plays. The mission transition times out after two minutes and the
+native restore has a separate 15-second limit. Gamepad actions except Start are suppressed while
 it is visible. Separate story movies and ordinary Continue are unchanged.
 
 ## Test checklist

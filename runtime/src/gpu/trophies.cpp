@@ -57,9 +57,9 @@ static std::mutex toast_lock; static std::condition_variable toast_cv; static Pi
 #ifdef _WIN32
 static std::atomic<int> saved_slot{0};
 static std::atomic<bool> save_labels_ready{false};
-static Picture save_labels[5];
-void show_manual_save(int slot) {
-    if (slot>=1 && slot<=5) saved_slot.store(slot);
+static Picture save_labels[8];
+void show_manual_notice(int slot) {
+    if (slot>=1 && slot<=8) saved_slot.store(slot);
 }
 static bool paint_toast(const TrophyNotice& n, float u, Picture& out, bool saved=false) {
     static IWICImagingFactory* const wic = new_wic(); static Com<ID2D1Factory> d2d; static Com<IDWriteFactory> dw;
@@ -118,9 +118,12 @@ static void toast_painter() { // asleep until a trophy is completed
     if (probe && !strcmp(probe,"1")) {
         while (!lines()) Sleep(200);
         const float scale = std::max(lines(),360u) / 1080.f;
-        for (int i=0; i<5; ++i) {
+        for (int i=0; i<8; ++i) {
             TrophyNotice label{};
-            label.name = "Game saved  \xC2\xB7  Slot " + std::to_string(i+1);
+            if (i==5) label.name="Save moved to Recycle Bin";
+            else if (i==6) label.name="Save operation failed";
+            else if (i==7) label.name="Manual load cancelled";
+            else label.name = "Game saved  \xC2\xB7  Slot " + std::to_string(i+1);
             if (!paint_toast(label,scale,save_labels[i],true))
                 kz_log("manual saves: could not draw slot %d confirmation",i+1);
         }
@@ -204,7 +207,7 @@ void trophies_present(Present& p) {
     static u64 saved_at = 0;
     if (saved_slot.load() && save_labels_ready.load(std::memory_order_acquire)) {
         const int slot = saved_slot.exchange(0);
-        if (slot>=1 && slot<=5 && save_labels[slot-1].w) {
+        if (slot>=1 && slot<=8 && save_labels[slot-1].w) {
             upload(saved_image,save_labels[slot-1]);
             saved_at = now;
         }
