@@ -396,7 +396,11 @@ static bool k3_film_loading(std::string& s) {
     const std::string changed="\t\t\tMovieDataChanged()"+nl;
     const std::string skip="if gLoadingDone and not gMovieHasError and ceTrace(\"PORTjskip\") == \"1\" then"+nl+
         "OnSkipLoadingDone()"+nl+"gPlayerParty:SetMovieSkipped(true)"+nl+"return"+nl+"end"+nl;
-    return replace_once(s,start,start+skip) && replace_once(s,changed,changed+skip);
+    // OnMovieEnd opens BasicLoading.gum while the level is still loading.
+    // Keep the normal ready-time skip armed if the player ignores an early stop.
+    const std::string early="if not gLoadingDone and not gMovieHasError and ceTrace(\"PORTjearly\") == \"1\" then"+nl+
+        "OnSkipLoadingDone()"+nl+"return"+nl+"end"+nl;
+    return replace_once(s,start,start+early+skip) && replace_once(s,changed,changed+skip);
 }
 static bool k3_film_scene(std::string& s) { return k3_film(s, "\t\t\t-- check for the movie being able to be skipped\r\n\t\t\tCheckForSkipability()\r\n", "gMovieCanBeSkipped"); }
 // The films of the start: logo, story, intro. The game skips the last two on X, one after the other, and not at all the first time it is started; the logo never. Each page tells

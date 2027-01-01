@@ -44,8 +44,10 @@ loading. This is not a frame-by-frame recording of the running process.
 
 ## Loading movies
 
-Manual mission launches request a skip once the native loading page
-reports that loading has finished. A loading screen covers manual restores even when no
+Manual mission launches request a movie stop when the loading page opens.
+The native movie-end handler can switch to BasicLoading while the level loads.
+If playback continues, the normal skip is requested when loading finishes.
+Audio output stays enabled. A loading screen covers manual restores even when no
 movie plays. The mission transition times out after two minutes and the
 native restore has a separate 15-second limit. Gamepad actions except Start are suppressed while
 it is visible. Separate story movies and ordinary Continue are unchanged.

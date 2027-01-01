@@ -182,6 +182,11 @@ static std::string probe_menu(PPUContext& ctx,const char* op) {
         kz_log("manual saves: slot picker %s",op);
         return "1";
     }
+    if (!strcmp(op,"early")) {
+        if (stage!=ManualRoute::Waiting || !probe_skip_once.load() || !manual_restore_cover()) return "0";
+        kz_log("manual saves: requesting early loading movie stop");
+        return "1";
+    }
     if (!strcmp(op,"skip")) {
         if (stage!=ManualRoute::Waiting || !probe_skip_once.exchange(false)) return "0";
         manual_cover_until=probe_until.load();
