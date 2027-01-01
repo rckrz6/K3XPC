@@ -54,7 +54,10 @@ static bool probe_disk_small_file(const std::filesystem::path& p, std::vector<u8
     return !ec && n > 0 && n <= max && read_file(p, d) && d.size() == n;
 }
 static bool probe_disk_snapshot(const u8* d, size_t n) {
-    return n >= 64 && n <= probe_disk_capacity && be(d, 4) == 0xBC && be(d + 4, 4) == 0x00040401;
+    if (n < 64 || n > probe_disk_capacity || be(d,4)!=0xBC) return false;
+    // Observed checkpoint headers vary between Factory and City Blocks.
+    const auto tag=be(d+4,4);
+    return tag==0x00010101 || tag==0x00040401;
 }
 static bool probe_disk_read(int index, std::vector<u8>& slot, std::string& context) {
     if (index < 1 || index > 5 || !probe_disk_small_file(probe_path(index),slot,224+probe_disk_capacity)
@@ -242,7 +245,15 @@ static std::string probe_menu(PPUContext& ctx,const char* op) {
 static bool probe_prepare_capture(u32 manager) {
     probe_address=ld32(P(manager+0x34));
     const u32 n=ld32(P(manager+0x38));
-    if (!probe_disk_range(probe_address,probe_disk_capacity) || !probe_disk_snapshot(P(probe_address),n)) return false;
+    if (!probe_disk_range(probe_address,probe_disk_capacity)) {
+        kz_log("manual saves: checkpoint buffer unavailable, length %u",n);
+        return false;
+    }
+    if (!probe_disk_snapshot(P(probe_address),n)) {
+        kz_log("manual saves: rejected checkpoint length %u, header %08X %08X",n,
+            (unsigned)be(P(probe_address),4),(unsigned)be(P(probe_address)+4,4));
+        return false;
+    }
     probe_previous.assign(P(probe_address),P(probe_address)+n);
     return true;
 }
@@ -288,7 +299,7 @@ static void probe_disk_tick(PPUFunc* orig, PPUContext& ctx, u8* base) {
         const bool changed=n!=old_n || memcmp(previous.data(),P(at),old_n)!=0;
         if(!changed) return;
         std::vector<u8> data;
-        if (changed && probe_disk_snapshot(P(at),n)) data.assign(P(at),P(at)+n);
+        if (probe_disk_snapshot(P(at),n) && !memcmp(previous.data(),P(at),8)) data.assign(P(at),P(at)+n);
         memcpy(P(at),previous.data(),old_n); st32(P(manager+0x38),old_n);
         const int index=probe_index.load();
         const bool ok=!data.empty() && probe_write(index,data);
@@ -301,7 +312,8 @@ static void probe_disk_tick(PPUFunc* orig, PPUContext& ctx, u8* base) {
     if (io && (!guest_mapped(io) || P(io)[0])) { orig(ctx, base); return; }
     const u32 at = ld32(P(manager + 0x34)), old_n = ld32(P(manager + 0x38));
     const auto& slot=probe_loaded;
-    if (slot.size() <= probe_disk_header || !probe_disk_range(at, probe_disk_capacity) || !probe_disk_snapshot(P(at), old_n)) {
+    if (slot.size() < probe_disk_header+64 || !probe_disk_range(at, probe_disk_capacity) ||
+        !probe_disk_snapshot(P(at), old_n) || memcmp(P(at),slot.data()+probe_disk_header,8)) {
         manual_probe_disk_pending = false;
         kz_log("manual save probe: disk restore rejected at native read (integrity/checkpoint/buffer mismatch); stock restore proceeds");
         orig(ctx, base); return;

@@ -944,6 +944,7 @@ static void manual_probe_time(PPUContext& ctx, u8* base) {
                         dialog_pick(L"Manual saves (Alpha)",L"Cannot read campaign difficulty. Slot left unchanged.",{L"Return to game"},L"OK",L"Cancel");
                     } else if (requested==1 && !probe_prepare_capture(manager)) {
                         kz_log("manual saves: no valid checkpoint to preserve");
+                        dialog_pick(L"Manual saves (Alpha)",L"Cannot safely preserve the current checkpoint. Your slot was left unchanged.",{L"Return to game"},L"OK",L"Cancel");
                     } else if (requested==2 && (!probe_disk_read(index,probe_loaded,saved) || (arriving && probe_loaded!=probe_target))) {
                         dialog_pick(L"Manual saves (Alpha)",L"Slot missing or unreadable.",{L"Return to game"},L"OK",L"Cancel");
                     } else if (requested==2 && (saved!=context || (probe_loaded[61] && probe_loaded[61]!=difficulty))) {
