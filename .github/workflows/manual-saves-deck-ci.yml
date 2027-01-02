@@ -1,0 +1,222 @@
+name: K3XPC 1.3.0 manual saves native test AppImage
+on:
+  push:
+    branches: [manual-saves-deck-ci]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: ubuntu-24.04
+    container: debian:trixie-slim
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    env:
+      SOURCE_SHA: 7ef0f0780e0dde29486df58299d89bc6a1f79fb3
+      RELEASE_SHA: c90b405ef05334722a79ac84a55fe6c8fc282f2b
+      SYSROOT_URL: https://repo.steampowered.com/steamrt3/images/3.0.20261007.263965
+      SYSROOT_FILE: com.valvesoftware.SteamRuntime.Sdk-amd64,i386-sniper-sysroot.tar.gz
+      DEBIAN_FRONTEND: noninteractive
+    steps:
+      - name: Install build tools
+        run: |
+          set -euo pipefail
+          apt-get -o Acquire::Retries=3 update -qq
+          apt-get -o Acquire::Retries=3 install -y -qq --no-install-recommends git ca-certificates curl bzip2 xz-utils file python3 ninja-build cmake clang-19 lld-19 llvm-19 gcc g++ binutils glslc spirv-headers libvulkan-dev squashfs-tools
+          echo /usr/lib/llvm-19/bin >> "$GITHUB_PATH"
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.SOURCE_SHA }}
+          persist-credentials: false
+      - name: Verify source is strictly the save PR
+        run: |
+          set -euo pipefail
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test ! -e runtime/src/sdl_pad.cpp
+          test ! -d third_party/SDL3
+          git fetch --no-tags --depth=1 https://github.com/dodoflump/K3XPC.git refs/tags/v1.3.0
+          test "$(git rev-parse 'FETCH_HEAD^{commit}')" = "$RELEASE_SHA"
+          git diff --name-only "$RELEASE_SHA" HEAD | tee /tmp/changed.txt
+          python3 - <<'PY'
+          from pathlib import Path
+          allowed = {'docs/MANUAL_SAVES_BETA.md','runtime/src/gpu/pause_screen.cpp','runtime/src/gpu/trophies.cpp','runtime/src/input.cpp','runtime/src/kbm.cpp','runtime/src/kbm.h','runtime/src/kbm_state.h','runtime/src/kz3_input.cpp','runtime/src/manual_disk_probe.h','runtime/src/manual_notice.h','runtime/src/port_menu.cpp','tests/rsx/host.cpp'}
+          actual = set(Path('/tmp/changed.txt').read_text().splitlines())
+          assert actual == allowed, actual ^ allowed
+          PY
+          bash linux/sources.sh
+      - name: Download the original release package and inspect it
+        run: |
+          set -euo pipefail
+          mkdir -p build/linux/stock build/linux/ffmpeg-src build/linux/sdl-headers
+          curl -fsSL --retry 3 https://api.github.com/repos/dodoflump/K3XPC/releases/tags/v1.3.0 -o build/linux/release.json
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          r=json.loads(Path('build/linux/release.json').read_text())
+          a=next(x for x in r['assets'] if x['name']=='K3XPC-x86_64.AppImage')
+          assert a['browser_download_url'].startswith('https://github.com/dodoflump/K3XPC/releases/download/')
+          Path('build/linux/asset-url').write_text(a['browser_download_url'])
+          if a.get('digest','') and a['digest'].startswith('sha256:'):
+              Path('build/linux/asset-sha').write_text(a['digest'][7:]+'  K3XPC-stock.AppImage\n')
+          PY
+          cd build/linux/stock
+          curl -fsSL --retry 3 "$(cat ../asset-url)" -o K3XPC-stock.AppImage
+          if test -e ../asset-sha; then sha256sum -c ../asset-sha; fi
+          sha256sum K3XPC-stock.AppImage
+          chmod +x K3XPC-stock.AppImage
+          ./K3XPC-stock.AppImage --appimage-offset > offset
+          ./K3XPC-stock.AppImage --appimage-extract > extract.log
+          test -x squashfs-root/k3xpc/K3XPC
+          test -f squashfs-root/k3xpc/lib/libSDL3.so.0
+          test -f squashfs-root/k3xpc/lib/libffh264.so
+          test -x squashfs-root/k3xpc/toolchain/llvm/bin/clang
+          test -x squashfs-root/k3xpc/tools/ppurecomp
+          test -f squashfs-root/k3xpc/sdk/game/exports.cpp
+          readelf -d squashfs-root/k3xpc/K3XPC
+          readelf -V squashfs-root/k3xpc/K3XPC | tail -85
+      - name: Obtain the Steam Runtime SDK and matching library headers
+        run: |
+          set -euo pipefail
+          mkdir -p build/linux/steam-sdk build/linux/vulkan/Include build/linux/gpu generated/spu
+          touch generated/spu/CMakeLists.txt
+          cd build/linux/steam-sdk
+          curl -fsSL --retry 3 "$SYSROOT_URL/SHA256SUMS" -o SHA256SUMS
+          curl -fsSL --retry 3 "$SYSROOT_URL/$SYSROOT_FILE" -o "$SYSROOT_FILE"
+          grep -F " $SYSROOT_FILE" SHA256SUMS | sha256sum -c -
+          mkdir unpacked
+          tar -xzf "$SYSROOT_FILE" -C unpacked
+          rm "$SYSROOT_FILE"
+          cd "$GITHUB_WORKSPACE"
+          SR="$(find "$PWD/build/linux/steam-sdk/unpacked" -path '*/usr/lib/x86_64-linux-gnu/crt1.o' -print -quit)"
+          test -n "$SR"
+          SR="${SR%/usr/lib/x86_64-linux-gnu/crt1.o}"
+          test -d "$SR/usr/include"
+          # Normalize absolute symlinks inside this downloaded sysroot to avoid host resolution.
+          python3 - "$SR" <<'PY'
+          import os, sys
+          from pathlib import Path
+          root=Path(sys.argv[1])
+          for p in root.rglob('*'):
+              if p.is_symlink():
+                  dest=os.readlink(p)
+                  if dest.startswith('/'):
+                      target=root/dest.lstrip('/')
+                      if target.exists() or target.is_symlink():
+                          p.unlink()
+                          p.symlink_to(os.path.relpath(target,p.parent))
+          PY
+          CX="$SR/usr/lib/gcc-14/x86_64-linux-gnu/include/c++/14"
+          GL="$SR/usr/lib/gcc-14/lib/gcc/x86_64-linux-gnu/14"
+          if ! test -d "$CX"; then CX="$(find "$SR/usr" -type d -path '*/include/c++/14' -print -quit)"; fi
+          if ! test -e "$GL/crtbegin.o"; then GL="$(dirname "$(find "$SR/usr" -path '*/14/crtbegin.o' -print -quit)")"; fi
+          test -d "$CX"
+          test -e "$GL/crtbegin.o"
+          test -e "$GL/libstdc++.a"
+          printf 'SR=%s\nCX=%s\nGL=%s\n' "$SR" "$CX" "$GL" >> "$GITHUB_ENV"
+          cp -a /usr/include/{vulkan,vk_video,spirv} build/linux/vulkan/Include/
+          curl -fsSL --retry 3 https://github.com/libsdl-org/SDL/releases/download/release-3.4.22/SDL3-3.4.22.tar.gz -o build/linux/sdl.tar.gz
+          curl -fsSL --retry 3 https://ffmpeg.org/releases/ffmpeg-7.1.1.tar.xz -o build/linux/ffmpeg.tar.xz
+          sha256sum build/linux/{sdl.tar.gz,ffmpeg.tar.xz}
+          tar -xzf build/linux/sdl.tar.gz -C build/linux/sdl-headers --strip-components=1
+          tar -xJf build/linux/ffmpeg.tar.xz -C build/linux/ffmpeg-src --strip-components=1
+          test -f build/linux/sdl-headers/include/SDL3/SDL.h
+      - name: Generate native Linux Ninja commands using the stock libraries
+        run: |
+          set -euo pipefail
+          export CI="$(clang -print-resource-dir)/include"
+          ARCHINC="$CX/x86_64-linux-gnu"
+          if ! test -d "$ARCHINC"; then ARCHINC="$(find "$SR/usr" -type d -path '*/x86_64-linux-gnu/c++/14' -print -quit)"; fi
+          test -d "$ARCHINC"
+          export LX="--target=x86_64-linux-gnu --sysroot=$SR -nostdinc -nostdinc++ -isystem $CX -isystem $ARCHINC -isystem $CI -isystem $SR/usr/include/x86_64-linux-gnu -isystem $SR/usr/include -I$PWD/build/linux/sdl-headers/include"
+          export VULKAN_SDK="$PWD/build/linux/vulkan"
+          python3 linux/ninja.py
+          python3 - <<'PY'
+          from pathlib import Path
+          import os
+          path=Path('build/linux/build.ninja')
+          s=path.read_text()
+          lib=Path('build/linux/stock/squashfs-root/k3xpc/lib').resolve()
+          for a,b in [
+              ('ld.lld.exe ', 'ld.lld '),
+              ('/Bin/glslc.exe', '/Bin/glslc'),
+              ('-DMBEDTLS_CONFIG_FILE=<k2tls_config.h>', "'-DMBEDTLS_CONFIG_FILE=<k2tls_config.h>'"),
+              ('-DTF_PSA_CRYPTO_CONFIG_FILE=<k2tls_crypto.h>', "'-DTF_PSA_CRYPTO_CONFIG_FILE=<k2tls_crypto.h>'"),
+              ('build/linux/ffmpeg/libffh264.so ', f'-L{lib} -l:libffh264.so '),
+              ('-lstdc++ ', '-l:libstdc++.a '),
+          ]:
+              assert a in s,a
+              s=s.replace(a,b)
+          path.write_text(s)
+          PY
+          mkdir -p "$VULKAN_SDK/Bin"
+          ln -s /usr/bin/glslc "$VULKAN_SDK/Bin/glslc"
+          git diff --exit-code HEAD --
+      - name: Build native save-only runtime
+        run: |
+          set -euo pipefail
+          ninja -f build/linux/build.ninja -j4 -k0 build/linux/K3XPC
+      - name: Check ABI and verify save features
+        run: |
+          set -euo pipefail
+          stock=build/linux/stock/squashfs-root/k3xpc/K3XPC
+          game=build/linux/K3XPC
+          file "$game" | grep -E 'ELF 64-bit.*x86-64'
+          readelf -d "$game"
+          python3 - "$stock" "$game" <<'PY'
+          import re, subprocess, sys
+          def needed(p):
+              return set(re.findall(r'Shared library: \[(.*?)\]',subprocess.check_output(['readelf','-d',p],text=True)))
+          def versions(p):
+              v=subprocess.check_output(['readelf','-V',p],text=True)
+              result={}
+              for name,version in re.findall(r'Name: (GLIBCXX|GLIBC|CXXABI)_(\d+(?:\.\d+)*)',v):
+                  value=tuple(map(int,version.split('.')))
+                  result[name]=max(result.get(name,()),value)
+              return result
+          old,new=sys.argv[1:]
+          print('Stock dependencies',needed(old),'new dependencies',needed(new))
+          assert needed(new)<=needed(old), needed(new)-needed(old)
+          a,b=versions(old),versions(new)
+          print('Stock required ABI',a,'new required ABI',b)
+          assert all(k in a and v<=a[k] for k,v in b.items()),(a,b)
+          PY
+          LD_LIBRARY_PATH="$(dirname "$stock")/lib" ldd -r "$game" | tee /tmp/deps
+          ! grep -E 'not found|undefined symbol' /tmp/deps
+          for marker in 'LOAD MANUAL SAVE (BETA)' 'MANUAL SAVES (BETA)' 'manual saves: Beta enabled for solo campaign' 'manual saves: accepted streamed capture' 'manual saves: %s dispatch after' 'Quick save complete' 'Quick load queued...' 'movie started'; do
+            grep -aFq "$marker" "$game"
+          done
+          git diff --exit-code HEAD --
+      - name: Repack the official 1.3.0 AppImage with the save-only executable
+        run: |
+          set -euo pipefail
+          root=build/linux/stock/squashfs-root
+          mkdir -p dist
+          # Preserve all stock files except K3XPC itself. Record both binaries for traceability.
+          sha256sum "$root/k3xpc/K3XPC" build/linux/K3XPC
+          llvm-objcopy --strip-debug build/linux/K3XPC "$root/k3xpc/K3XPC"
+          chmod 0755 "$root/k3xpc/K3XPC"
+          out="$PWD/dist/K3XPC-1.3.0-manual-saves-7ef0f07-x86_64.AppImage"
+          offset="$(cat build/linux/stock/offset)"
+          [[ "$offset" =~ ^[0-9]+$ ]] && test "$offset" -gt 0
+          head -c "$offset" build/linux/stock/K3XPC-stock.AppImage > "$out"
+          mksquashfs "$root" build/linux/new.squashfs -all-root -comp zstd -Xcompression-level 8 -b 256K -noappend -no-xattrs -no-progress
+          cat build/linux/new.squashfs >> "$out"
+          chmod +x "$out"
+          test "$("$out" --appimage-offset)" = "$offset"
+          mkdir -p /tmp/verify-deck
+          (cd /tmp/verify-deck; "$out" --appimage-extract > /tmp/reextract.log)
+          cmp "$root/k3xpc/K3XPC" /tmp/verify-deck/squashfs-root/k3xpc/K3XPC
+          diff -qr "$root" /tmp/verify-deck/squashfs-root
+          (cd dist; sha256sum *.AppImage > SHA256SUMS)
+          printf '%s\n' 'Unofficial manual saves beta (PR 72, commit 7ef0f07); stock 1.3.0 packaging, SDL and tools. No SDL3 Windows PR changes. Native Steam Deck and Linux gameplay untested. Back up your ~/K3XPC/userdata before testing. Use your own game and update data. Make the AppImage executable and launch in Desktop Mode. Keep the original AppImage for recovery.' > dist/README.txt
+          echo "Native save-only AppImage built, packaged, and re-extracted. ABI/dependency checks passed. No gameplay test." >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: K3XPC-1.3.0-manual-saves-SteamDeck-Linux-7ef0f07
+          path: dist/*
+          retention-days: 30
+          compression-level: 0
+          if-no-files-found: error
