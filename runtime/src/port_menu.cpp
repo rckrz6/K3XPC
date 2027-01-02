@@ -1178,6 +1178,17 @@ static void manual_probe_time(PPUContext& ctx, u8* base) {
                     st32(P(top), ld32(P(bottom)));
                     return answer;
                 };
+                // Contexts originate in saves, so accept only Section_ identifiers
+                // composed of ASCII letters, digits and underscores. Other names
+                // cannot reach either Lua call, even in a hand-edited slot.
+                const auto section_call=[&](std::string_view target,bool load) -> std::string {
+                    const auto name=probe_stream_section(target);
+                    if (name.empty()) return "invalid section";
+                    std::string command=load ? "gGame:LoadSection('" : "return gGame:IsActiveSection('";
+                    command.append(name.data(),name.size());
+                    command+=load ? "',nil,nil); return 'waiting'" : "') and 'yes' or 'no'";
+                    return script(command.c_str());
+                };
                 const int index=manual_selected_slot.load();
                 const u32 world=manual_probe_game(), manager=world+0x17C;
                 if (probe_manager_idle(manager)) {
@@ -1203,12 +1214,13 @@ static void manual_probe_time(PPUContext& ctx, u8* base) {
                     } else if (manual_probe_world.load()!=manual_probe_game() || !manual_probe_solo(ctx)) {
                         manual_leave_play(false);
                     } else if (arriving && !checked_stream && saved!=context &&
-                               context=="SP_Mission_13|Section_City_Blocks" &&
-                               saved==probe_courtyard &&
-                               difficulty==probe_loaded[61] && (streaming || probe_courtyard_pair(manager))) {
-                        const auto result=streaming ? std::string("waiting") :
-                            script("gGame:LoadSection('Section_Courtyard_Battle',nil,nil); return 'waiting'");
-                        if (!streaming) kz_log("manual saves: requesting Courtyard Battle from node 5: %.100s",result.c_str());
+                               probe_same_stream_mission(context,saved) && difficulty==probe_loaded[61] &&
+                               (streaming || probe_stream_pair(manager))) {
+                        // Load just once after Mission Select launches the saved node.
+                        // Further polls share the original deadline.
+                        const auto result=streaming ? std::string("waiting") : section_call(saved,true);
+                        if (!streaming) kz_log("manual saves: requesting streamed section %s -> %s: %.100s",
+                            context.c_str(),saved.c_str(),result.c_str());
                         if (result=="waiting" && world==manual_probe_game() && manual_probe_solo(ctx,false)) {
                             if (!streaming) {
                                 manual_probe_since=GetTickCount64();
@@ -1239,16 +1251,16 @@ static void manual_probe_time(PPUContext& ctx, u8* base) {
                             }
                         }
                     } else if ((streaming || checked_stream ||
-                                (requested==2 && saved==probe_courtyard && !probe_can_restore(manager))) &&
-                               (script("return gGame:IsActiveSection('Section_Courtyard_Battle') and 'yes' or 'no'")!="yes" ||
-                                world!=manual_probe_game() || !manual_probe_solo(ctx) || !probe_manager_idle(manager))) {
-                        kz_log("manual saves: streaming destination not confirmed");
+                                (requested==2 && !probe_can_restore(manager) && probe_stream_pair(manager))) &&
+                               (section_call(saved,false)!="yes" || world!=manual_probe_game() ||
+                                !manual_probe_solo(ctx) || !probe_manager_idle(manager))) {
+                        kz_log("manual saves: streaming destination not confirmed for %s",saved.c_str());
                         rsx::show_manual_notice(rsx::LoadCancelled);
-                    } else if (requested==2 && !checked_stream && saved==context && saved==probe_courtyard &&
-                               !probe_can_restore(manager) && probe_courtyard_pair(manager) && probe_prepare_capture(manager)) {
-                        // A same-section reload (including F8) still has the original
-                        // City Blocks checkpoint. Recheck the live snapshot every time.
-                        kz_log("manual saves: validating streamed Courtyard Battle in memory");
+                    } else if (requested==2 && !checked_stream && saved==context &&
+                               !probe_can_restore(manager) && probe_stream_pair(manager) && probe_prepare_capture(manager)) {
+                        // A same-section reload (including F8) can still have the
+                        // original checkpoint. Recheck the live snapshot each time.
+                        kz_log("manual saves: validating streamed section %s in memory",saved.c_str());
                         probe_index=stream_check_index;
                         manual_probe_since=GetTickCount64();
                         manual_cover_until=GetTickCount64()+25000;

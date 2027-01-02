@@ -80,59 +80,116 @@ static constexpr bool probe_disk_snapshot(const u8* d, size_t n) {
     return be(launch,4)==136 && be(launch+4,2)==0xbc && launch[6]==0xff &&
         launch[76]<128 && level>0 && level<0x8000;
 }
-// Compare only after routing to the destination. The previous mission's
-// checkpoint need not match a slot selected for cross-mission travel.
-static bool probe_matches_checkpoint(const u8* data,size_t n,const u8* checkpoint,size_t size) {
-    return probe_disk_snapshot(checkpoint,size) && probe_disk_snapshot(data,n) &&
-        !memcmp(data,checkpoint,8);
+// A streamed section can share an unlocked start node with the native
+// checkpoint. Section IDs describe the path taken, not chapter menu indices.
+static constexpr std::string_view probe_stream_section(std::string_view context) {
+    if (!probe_context_ok(context)) return {};
+    const auto name=context.substr(context.find('|')+1);
+    // Only this restricted identifier may be passed to the mission script.
+    if (name.size()<=8 || name.substr(0,8)!="Section_" ||
+        name.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_")!=std::string_view::npos)
+        return {};
+    return name;
 }
-// A checkpoint can span several streamed sections. The saved start node
-// stays fixed as play advances. This describes the snapshot only and
-// must never be used as an index into the Mission Select menu.
-static constexpr int probe_section_offset(const u8* d) {
-    const unsigned count=d[7], active=d[5];
-    if (!count || count>56 || d[6]!=active || d[64+77]!=active ||
-        d[8+count-1]!=active) return -1;
-    for (unsigned i=1;i<count;++i)
-        if (unsigned(d[8+i])!=unsigned(d[8])+i) return -1;
-    return int(count)-1;
+static constexpr bool probe_same_stream_mission(std::string_view current,std::string_view target) {
+    return !probe_stream_section(current).empty() && !probe_stream_section(target).empty() &&
+        current.substr(0,current.find('|'))==target.substr(0,target.find('|'));
 }
-// City Blocks is still the native checkpoint after node 5 streams Courtyard
-// Battle. Compare the actual snapshot pair, independent of the last load slot.
-static constexpr std::string_view probe_courtyard="SP_Mission_13|Section_Courtyard_Battle";
-static constexpr bool probe_courtyard_snapshots(const u8* seed,size_t seed_n,
-                                                const u8* live,size_t live_n) {
-    return probe_disk_snapshot(seed,seed_n) && probe_disk_snapshot(live,live_n) &&
-        probe_section_offset(seed)==0 && seed[5]==4 &&
-        probe_section_offset(live)==1 && live[8]==4 && live[5]==5 &&
-        seed[64+76]==5 && live[64+76]==5 &&
-        be(seed+64+80,2)==202 && be(live+64+80,2)==202;
+// Call only after validating snapshot sizes. The list fills at most the 56
+// bytes before the settings block. Refuse loops and ambiguous destinations.
+static constexpr bool probe_stream_history(const u8* d) {
+    const unsigned count=d[7];
+    if (!count || count>56 || d[5]!=d[6] || d[5]!=d[64+77] || d[8+count-1]!=d[5]) return false;
+    for (unsigned i=0;i<count;++i) {
+        if (d[8+i]==0xff) return false;
+        for (unsigned j=0;j<i;++j) if (d[8+i]==d[8+j]) return false;
+    }
+    return true;
+}
+static constexpr bool probe_same_anchor(const u8* a,const u8* b) {
+    return a[4]==b[4] && a[64+76]==b[64+76] && be(a+64+80,2)==be(b+64+80,2);
+}
+static constexpr bool probe_stream_snapshots(const u8* seed,size_t seed_n,
+                                             const u8* dest,size_t dest_n) {
+    if (!probe_disk_snapshot(seed,seed_n) || !probe_disk_snapshot(dest,dest_n) ||
+        !probe_same_anchor(seed,dest) || !probe_stream_history(seed) ||
+        !probe_stream_history(dest) || seed[7]>=dest[7]) return false;
+    for (unsigned i=0;i<seed[7];++i) if (seed[8+i]!=dest[8+i]) return false;
+    return true;
 }
 static constexpr bool probe_stream_capture_allowed(std::string_view context,unsigned expected,
                                                     unsigned actual,const u8* seed,size_t seed_n,
                                                     const u8* live,size_t live_n) {
-    return context==probe_courtyard && expected>=1 && expected<=4 && expected==actual &&
-        probe_courtyard_snapshots(seed,seed_n,live,live_n);
+    return !probe_stream_section(context).empty() && expected>=1 && expected<=4 && expected==actual &&
+        probe_stream_snapshots(seed,seed_n,live,live_n);
 }
-// Regression coverage for the native header layout seen in slots 2 and 4.
+// A direct stream can omit intermediate sections. Accept the entire saved
+// path or exactly the preserved prefix plus the verified destination.
+static constexpr bool probe_verified_path(const u8* seed,size_t seed_n,const u8* dest,size_t dest_n,
+                                          const u8* live,size_t live_n) {
+    if (!probe_stream_snapshots(seed,seed_n,dest,dest_n) ||
+        !probe_stream_snapshots(seed,seed_n,live,live_n) || live[5]!=dest[5]) return false;
+    if (live[7]==seed[7]+1) return true;
+    if (live[7]!=dest[7]) return false;
+    for (unsigned i=seed[7];i<live[7];++i) if (live[8+i]!=dest[8+i]) return false;
+    return true;
+}
+// For multi-section snapshots, matching counts and active IDs alone
+// cannot distinguish different paths through the level.
+static constexpr bool probe_matches_checkpoint(const u8* data,size_t n,const u8* checkpoint,size_t size) {
+    if (!probe_disk_snapshot(checkpoint,size) || !probe_disk_snapshot(data,n)) return false;
+    for (unsigned i=0;i<8;++i) if (data[i]!=checkpoint[i]) return false;
+    if (data[7]<=1) return true;
+    if (!probe_same_anchor(data,checkpoint) || !probe_stream_history(data) ||
+        !probe_stream_history(checkpoint)) return false;
+    for (unsigned i=0;i<data[7];++i) if (data[8+i]!=checkpoint[8+i]) return false;
+    return true;
+}
+// Exercise the header rules in every build without booting a campaign.
+static_assert(probe_same_stream_mission("SP_Mission_13|Section_City_Blocks","SP_Mission_13|Section_Courtyard_Battle"));
+static_assert(probe_same_stream_mission("2|Section_A","2|Section_07_cable_cart"));
+static_assert(!probe_same_stream_mission("SP_Mission_1|Section_A","SP_Mission_10|Section_B"));
+static_assert(probe_stream_section("2|Section_").empty());
+static_assert(probe_stream_section("2|Section_foo'").empty());
+static_assert(probe_stream_section("2|Section_x.y").empty());
 static_assert([] {
-    u8 seed[204]={}, live[204]={};
-    seed[3]=live[3]=0xbc;
-    seed[5]=seed[6]=seed[8]=seed[141]=4;
-    seed[7]=1;
-    live[5]=live[6]=live[9]=live[141]=5;
-    live[7]=2; live[8]=4;
-    seed[67]=live[67]=136; seed[69]=live[69]=0xbc; seed[70]=live[70]=0xff;
-    seed[140]=live[140]=5; seed[145]=live[145]=202;
-    const auto allowed=[&] { return probe_stream_capture_allowed(probe_courtyard,1,1,seed,sizeof seed,live,sizeof live); };
-    if (!allowed() || probe_courtyard_snapshots(live,sizeof live,seed,sizeof seed) ||
-        probe_courtyard_snapshots(seed,sizeof seed,live,203) ||
-        probe_stream_capture_allowed(probe_courtyard,1,2,seed,sizeof seed,live,sizeof live) ||
-        probe_stream_capture_allowed("SP_Mission_13|Section_City_Blocks",1,1,seed,sizeof seed,live,sizeof live)) return false;
-    live[8]=3; if (allowed()) return false;
-    live[8]=4; live[145]=201; if (allowed()) return false;
-    live[145]=202; live[140]=6; if (allowed()) return false;
-    live[140]=5; live[141]=4; return !allowed();
+    u8 seed[204]={}, live[204]={}, dest[204]={};
+    const auto init=[](u8* d,unsigned node,unsigned level) {
+        d[3]=0xbc; d[67]=136; d[69]=0xbc; d[70]=0xff;
+        d[140]=u8(node); d[144]=u8(level>>8); d[145]=u8(level);
+    };
+    const auto capture=[&] {
+        return probe_stream_capture_allowed("SP_Mission_1|Section_Target",1,1,seed,sizeof seed,live,sizeof live);
+    };
+    const auto verified=[&] {
+        return probe_verified_path(seed,sizeof seed,dest,sizeof dest,live,sizeof live);
+    };
+    // Original two-section regression.
+    init(seed,5,202); init(live,5,202);
+    seed[5]=seed[6]=seed[8]=seed[141]=4; seed[7]=1;
+    live[5]=live[6]=live[9]=live[141]=5; live[7]=2; live[8]=4;
+    if (!capture() || probe_stream_snapshots(live,sizeof live,seed,sizeof seed) ||
+        probe_stream_snapshots(seed,sizeof seed,live,203) ||
+        probe_stream_capture_allowed("1|Section_Target",1,2,seed,sizeof seed,live,sizeof live) ||
+        probe_stream_capture_allowed("invalid",1,1,seed,sizeof seed,live,sizeof live)) return false;
+    // Different mission, node, two-section seed, nonconsecutive IDs and
+    // a longer destination reached directly or through the entire path.
+    init(seed,12,307); init(live,12,307); init(dest,12,307);
+    seed[7]=2; live[7]=3; dest[7]=4;
+    seed[8]=live[8]=dest[8]=10; seed[9]=live[9]=dest[9]=4;
+    dest[10]=18; dest[11]=dest[5]=dest[6]=dest[141]=live[10]=7;
+    live[5]=live[6]=live[141]=7;
+    if (!capture() || !verified()) return false;
+    live[7]=4; live[10]=18; live[11]=7;
+    if (!verified() || !probe_matches_checkpoint(dest,sizeof dest,live,sizeof live)) return false;
+    live[10]=15; if (verified() || probe_matches_checkpoint(dest,sizeof dest,live,sizeof live)) return false;
+    live[10]=10; if (capture()) return false;
+    live[10]=18; live[8]=3; if (capture()) return false;
+    live[8]=10; live[145]=201; if (capture()) return false;
+    live[145]=51; live[140]=6; if (capture()) return false;
+    live[140]=12; live[141]=4; if (capture()) return false;
+    live[141]=7; live[7]=57; if (capture()) return false;
+    live[7]=0; return !capture();
 }());
 // A fresh Mission Select checkpoint may only list the destination.
 // The caller already checked the exact live mission, section and difficulty.
@@ -140,8 +197,8 @@ static_assert([] {
 static bool probe_restore_compatible(const u8* data,size_t n,const u8* checkpoint,size_t size) {
     if (probe_matches_checkpoint(data,n,checkpoint,size)) return true;
     if (!probe_disk_snapshot(data,n) || !probe_disk_snapshot(checkpoint,size)) return false;
-    const int a=probe_section_offset(data), b=probe_section_offset(checkpoint);
-    return a>=0 && b>=0 && (a==0 || b==0) && !memcmp(data,checkpoint,7) &&
+    return probe_stream_history(data) && probe_stream_history(checkpoint) &&
+        (data[7]==1 || checkpoint[7]==1) && !memcmp(data,checkpoint,7) &&
         be(data+64+80,2)==be(checkpoint+64+80,2) &&
         !memcmp(data+64+72,checkpoint+64+72,4);
 }
@@ -666,15 +723,14 @@ static bool probe_unmodified(u32 m) {
     return ld32(P(m+0x38))==probe_previous.size() &&
         !memcmp(probe_previous.data(),P(probe_address),probe_previous.size());
 }
-// Only a verified City Blocks checkpoint can initiate this transition.
-// The saved section name is never interpolated into executable script.
-static bool probe_courtyard_pair(u32 manager) {
+// Require the slot originally selected and its original launch settings.
+static bool probe_stream_pair(u32 manager) {
     const u32 at=ld32(P(manager+0x34)), n=ld32(P(manager+0x38));
-    return probe_target_context==probe_courtyard && probe_loaded==probe_target &&
+    return !probe_stream_section(probe_target_context).empty() && probe_loaded==probe_target &&
         probe_launch_ok(probe_loaded) && probe_disk_range(at,probe_disk_capacity) &&
         probe_active_difficulty()==probe_loaded[61] &&
-        probe_courtyard_snapshots(P(at),n,probe_loaded.data()+probe_disk_header,
-                                   probe_loaded.size()-probe_disk_header);
+        probe_stream_snapshots(P(at),n,probe_loaded.data()+probe_disk_header,
+                               probe_loaded.size()-probe_disk_header);
 }
 static bool probe_stream_seed_intact(u32 world) {
     const u32 m=world+0x17C;
@@ -683,7 +739,7 @@ static bool probe_stream_seed_intact(u32 world) {
     return world && manual_probe_game()==world && probe_disk_range(m,0x44) &&
         ld32(P(m))==0x00F39640 && ld32(P(m+0x34))==probe_address &&
         probe_disk_range(probe_address,probe_disk_capacity) && !probe_previous.empty() &&
-        probe_unmodified(m) && probe_courtyard_pair(m);
+        probe_unmodified(m) && probe_stream_pair(m);
 }
 static bool probe_same_save(u32 m) {
     return ld32(P(m+8))==1 && ld32(P(m+12))==probe_save_queue &&
@@ -768,7 +824,8 @@ static void probe_finish_capture(PPUContext& ctx,u32 world,bool dispatch,bool up
     std::vector<u8> data;
     const bool checking=probe_index.load()==stream_check_index;
     const bool verified=checking && probe_loaded.size()>probe_disk_header &&
-        probe_restore_compatible(probe_loaded.data()+probe_disk_header,probe_loaded.size()-probe_disk_header,P(at),n);
+        probe_verified_path(probe_previous.data(),old_n,probe_loaded.data()+probe_disk_header,
+                            probe_loaded.size()-probe_disk_header,P(at),n);
     if (checking) kz_log("manual saves: streamed snapshot bytes %u active %u count %u compatible %d",
         n,n>=8 ? unsigned(P(at)[5]):0u,n>=8 ? unsigned(P(at)[7]):0u,int(verified));
     else if (probe_matches_checkpoint(P(at),n,probe_previous.data(),old_n)) {
@@ -776,7 +833,9 @@ static void probe_finish_capture(PPUContext& ctx,u32 world,bool dispatch,bool up
     } else if (probe_stream_capture_allowed(probe_context,probe_difficulty_code,probe_active_difficulty(),
                                              probe_previous.data(),old_n,P(at),n)) {
         data.assign(P(at),P(at)+n);
-        kz_log("manual saves: accepted Courtyard capture against preserved City Blocks checkpoint");
+        kz_log("manual saves: accepted streamed capture %s, level %u node %u, checkpoint %u -> active %u",
+            probe_context.c_str(),unsigned(be(P(at)+144,2)),unsigned(P(at)[140]),
+            unsigned(probe_previous[5]),unsigned(P(at)[5]));
     } else {
         kz_log("manual saves: capture header rejected, checkpoint active %u count %u, snapshot valid %d active %u count %u",
             unsigned(probe_previous[5]),unsigned(probe_previous[7]),int(probe_disk_snapshot(P(at),n)),

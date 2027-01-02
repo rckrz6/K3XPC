@@ -105,13 +105,16 @@ its own checkpoint.
 
 **Cross-mission loading is experimental.** Continue can lead to a different
 checkpoint, so the beta first starts the saved section through Mission Select.
-The saved start node must be unlocked. A streamed section may share that
-node. This test build requests Courtyard Battle from City Blocks through
-the mission's section loader and waits up to 30 seconds for activation.
-If the original checkpoint is still present, a temporary in-memory capture
-checks compatibility without writing a slot. Other streamed transitions
-are untested. The beta checks the
-section and difficulty again before handing the snapshot to the game. A
+The saved start node must be unlocked. If the saved section history extends
+the checkpoint's history on that same node, the loader asks the game to
+stream the named destination. It waits up to 30 seconds for activation.
+Section IDs can skip numbers. When the game still holds the earlier checkpoint,
+a temporary capture verifies the destination in memory without writing a slot.
+The loader accepts the original path or a direct jump from the same checkpoint
+to the same active section. Repeated IDs, conflicting paths and transitions
+that need additional mission scripting may prevent a restore.
+The beta checks the section and difficulty again before handing the snapshot
+to the game. A
 mismatch or a change to the selected snapshot during the transition
 stops the manual restore. Each manual save and quicksave records
 the difficulty you were playing on.
@@ -134,6 +137,9 @@ does not establish where a file came from.
   checkpoint, save to an empty slot, reload it, then quicksave, move and
   quickload. Check that Restart Last Checkpoint uses the native checkpoint.
   Repeat from City Blocks with F8.
+- Repeat on another mission with a streamed section. Check the destination,
+  objectives, and player position after restarting the game and loading.
+  Confirm that saving and reloading still work before the next checkpoint.
 - Test Quick Load while moving through a streaming area and after revival.
 
 - Save in two different slots. Cancel an overwrite and a deletion, then
