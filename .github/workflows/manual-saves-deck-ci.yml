@@ -85,7 +85,21 @@ jobs:
           cd build/linux/steam-sdk
           curl -fsSL --retry 3 "$SYSROOT_URL/SHA256SUMS" -o SHA256SUMS
           curl -fsSL --retry 3 "$SYSROOT_URL/$SYSROOT_FILE" -o "$SYSROOT_FILE"
-          grep -F " $SYSROOT_FILE" SHA256SUMS | sha256sum -c -
+          python3 - <<'PY'
+          import hashlib, os
+          from pathlib import Path
+          filename=os.environ['SYSROOT_FILE']
+          matches=[]
+          for line in Path('SHA256SUMS').read_text().splitlines():
+              fields=line.split(maxsplit=1)
+              if len(fields)==2 and Path(fields[1].strip().lstrip('*')).name==filename:
+                  matches.append(fields[0])
+          assert len(matches)==1, f'Expected one checksum for {filename}; found {len(matches)}'
+          with open(filename,'rb') as f:
+              actual=hashlib.file_digest(f,'sha256').hexdigest()
+          assert actual==matches[0], (actual,matches[0])
+          print('Valve SDK SHA256 verified:',actual)
+          PY
           mkdir unpacked
           tar -xzf "$SYSROOT_FILE" -C unpacked
           rm "$SYSROOT_FILE"
@@ -184,7 +198,7 @@ jobs:
           assert all(k in a and v<=a[k] for k,v in b.items()),(a,b)
           PY
           LD_LIBRARY_PATH="$(dirname "$stock")/lib" ldd -r "$game" | tee /tmp/deps
-          ! grep -E 'not found|undefined symbol' /tmp/deps
+          if grep -E 'not found|undefined symbol' /tmp/deps; then exit 1; fi
           for marker in 'LOAD MANUAL SAVE (BETA)' 'MANUAL SAVES (BETA)' 'manual saves: Beta enabled for solo campaign' 'manual saves: accepted streamed capture' 'manual saves: %s dispatch after' 'Quick save complete' 'Quick load queued...' 'movie started'; do
             grep -aFq "$marker" "$game"
           done
