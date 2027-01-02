@@ -379,13 +379,17 @@ static bool probe_disk_range(u32 at, u32 n) {
     }
     return true;
 }
-static bool probe_manager_idle(u32 m) {
-    if (!probe_disk_range(m,0x44) || ld32(P(m))!=0x00F39640) return false;
+static const char* probe_manager_blocker(u32 m) {
+    if (!probe_disk_range(m,0x44) || ld32(P(m))!=0x00F39640) return "manager unavailable";
     // Native restore starts in state 1 and consumes the buffer in state 2.
     // File I/O and the queue can already be empty while the reader is active.
     const u32 state=ld32(P(m+4));
-    return state!=1 && state!=2 && !ld32(P(m+8)) && !ld32(P(m+0x30)) && !ld32(P(m+0x2C));
+    if (state==1 || state==2) return "native restore";
+    if (ld32(P(m+8))) return "native queue";
+    if (ld32(P(m+0x30)) || ld32(P(m+0x2C))) return "native file I/O";
+    return nullptr;
 }
+static bool probe_manager_idle(u32 m) { return !probe_manager_blocker(m); }
 static u8 probe_active_difficulty() {
     // Mirror the live difficulty getter at 0x7BDDF8 before crosshair overrides.
     const u32 game=ld32(P(0x15FCF90));
@@ -408,6 +412,30 @@ static std::atomic<bool> probe_skip_once{false};
 // describe the last mission. Never use this check for live slot writes.
 static bool probe_frontend_allowed() {
     return manual_probe_installed && !in_match && !net_online() && !kz3_split();
+}
+// Pausing cancels queued hotkeys. A movie also invalidates a pending
+// slot save. Never disturb an in-flight capture or a routed restore.
+static constexpr bool manual_cancel_on_interrupt(int request,bool film) {
+    return request==quick_save_request || request==quick_load_request ||
+        (film && request==menu_save_request);
+}
+static_assert(manual_cancel_on_interrupt(quick_save_request,false));
+static_assert(manual_cancel_on_interrupt(quick_save_request,true));
+static_assert(manual_cancel_on_interrupt(quick_load_request,true));
+static_assert(!manual_cancel_on_interrupt(menu_save_request,false));
+static_assert(manual_cancel_on_interrupt(menu_save_request,true));
+static_assert(!manual_cancel_on_interrupt(routed_load_request,true));
+static_assert(!manual_cancel_on_interrupt(stream_wait_request,true));
+static_assert(!manual_cancel_on_interrupt(stream_checked_request,true));
+static void manual_cancel_unstarted(bool film) {
+    quick_edge.store(0);
+    int request=manual_probe_request.load();
+    if (!manual_cancel_on_interrupt(request,film) ||
+        !manual_probe_request.compare_exchange_strong(request,0)) return;
+    rsx::show_manual_notice(request==quick_save_request ? rsx::QuickSaveCancelled :
+        request==quick_load_request ? rsx::QuickLoadCancelled : rsx::SaveFailed);
+    kz_log("manual saves: %s cancelled (%s)",request==quick_save_request ? "quick save" :
+        request==quick_load_request ? "quick load" : "save",film ? "movie started" : "menu opened");
 }
 static void manual_leave_play(bool main_menu) {
     manual_gameplay_allowed=false;
@@ -519,17 +547,7 @@ static std::string probe_menu(PPUContext& ctx,const char* op) {
         return key ? kbm_key_name(key) : "UNBOUND";
     }
     const auto stage=probe_stage_now();
-    // A pause can suspend the level script entirely. Discard only unstarted
-    // hotkey requests here, never a menu request or a routed campaign restore.
-    if (!strcmp(op,"visible") || !strcmp(op,"return")) {
-        quick_edge.store(0);
-        int expected=manual_probe_request.load();
-        if ((expected==quick_load_request || expected==quick_save_request) &&
-            manual_probe_request.compare_exchange_strong(expected,0)) {
-            rsx::show_manual_notice(expected==quick_save_request ? rsx::QuickSaveCancelled : rsx::QuickLoadCancelled);
-            kz_log("manual saves: quick %s cancelled (menu opened)",expected==quick_save_request ? "save":"load");
-        }
-    }
+    if (!strcmp(op,"visible") || !strcmp(op,"return")) manual_cancel_unstarted(false);
     if (!strcmp(op,"opening") || !strcmp(op,"missing") || !strcmp(op,"titled") ||
         !strcmp(op,"ready") || !strcmp(op,"closed")) {
         kz_log("manual saves: slot picker %s",op);
@@ -657,9 +675,9 @@ static std::string probe_menu(PPUContext& ctx,const char* op) {
             rsx::show_manual_notice(ok ? rsx::SlotDeleted : rsx::DeleteFailed);
             return "0";
         }
-        const int action=verb=="load" ? 2 : (verb=="save" || verb=="replace") ? 1 : 0;
+        const int action=verb=="load" ? 2 : (verb=="save" || verb=="replace") ? menu_save_request : 0;
         if (!action) return "0";
-        if (action==1) {
+        if (action==menu_save_request) {
             std::lock_guard<std::mutex> lock(probe_slot_mutex);
             const auto path=probe_path(index);
             const auto& shown=displayed[index-1];

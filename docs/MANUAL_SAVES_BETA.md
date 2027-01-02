@@ -51,13 +51,15 @@ The files live under `manual_saves/` as
 
 Use the hotkeys during ordinary gameplay. Menus, movies, death and some
 scripted sequences can block requests. Avoid saving during vehicle sequences
-or transitions. An accepted hotkey request can wait up to five seconds for
-loading and checkpoint activity to settle. Quick Load prefers a quarter second
-of quiet archive activity. After one second, background streaming alone
-no longer blocks it. All gameplay and checkpoint checks still apply. The save captures the moment
-it runs. You can still take damage while a quickload is queued. Repeated
-presses do not stack. Pausing, dying or leaving solo play can cancel a
-pending request. After respawning, press Quick Load again once in control.
+or transitions. Quick Save and numbered saves prefer a second of quiet
+archive activity. Quick Load prefers a quarter second. After one second
+in the queue, background reads alone no longer delay any of these actions.
+Gameplay, script and checkpoint checks still apply, with a five-second
+dispatch deadline. A movie cancels an unstarted save. A save captures the
+moment it runs. You can still take damage while a quickload is queued.
+Repeated presses do not stack. Pausing, dying or leaving solo play can
+cancel a pending hotkey. After respawning, press Quick Load again once in
+control.
 
 If a save fails, wait for normal gameplay and try again. The game must
 produce a snapshot or queue a specific save request. A later autosave
@@ -141,6 +143,10 @@ does not establish where a file came from.
   objectives, and player position after restarting the game and loading.
   Confirm that saving and reloading still work before the next checkpoint.
 - Test Quick Load while moving through a streaming area and after revival.
+- During background streaming, test F5 and a pause-menu save to an empty
+  or disposable slot. Reload both and verify the location and objectives.
+  Check the dispatch times and the checkpoint restoration log. If a movie
+  interrupts a queued save, verify it never writes in the next mission.
 
 - Save in two different slots. Cancel an overwrite and a deletion, then
   restart the game and confirm the original slots still load.
